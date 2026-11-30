@@ -1,0 +1,515 @@
+import { Request, Response } from 'express';
+import db from '../models';
+import { AuthRequest } from '../middleware/auth.middleware';
+import {
+  fetchMetaLeadDetails,
+  ingestMetaLead,
+  fetchConnectedPages,
+  publishFacebookPost,
+  publishInstagramPost,
+  fetchSocialInsights,
+  testMetaToken,
+} from '../services/metaSocial.service';
+import { encryptSecret, decryptSecret, isEncrypted } from '../utils/crypto.util';
+import { verifyMetaWebhookSignature } from '../utils/whatsAppCanonical.util';
+import { META_API_VERSIONS } from '../config/metaApiVersions';
+
+function resolveDecryptedToken(stored?: string | null): string {
+  if (!stored) return '';
+  if (isEncrypted(stored)) {
+    try {
+      return decryptSecret(stored);
+    } catch (_) {
+      return '';
+    }
+  }
+  return stored;
+}
+
+/**
+ * GET /api/meta-social/webhook
+ * Handles Meta webhook hub challenge verification using META_WEBHOOK_VERIFY_TOKEN
+ */
+export const verifyMetaWebhook = (req: Request, res: Response): any => {
+  const mode = req.query['hub.mode'];
+  const token = req.query['hub.verify_token'];
+  const challenge = req.query['hub.challenge'];
+
+  const expectedToken = process.env.META_WEBHOOK_VERIFY_TOKEN;
+
+  if (!expectedToken) {
+    console.warn('[Meta Webhook] META_WEBHOOK_VERIFY_TOKEN is not configured in environment.');
+    return res.status(500).json({ error: 'VERIFY_TOKEN_NOT_CONFIGURED' });
+  }
+
+  if (mode === 'subscribe' && token === expectedToken) {
+    console.log('[Meta Webhook] Challenge verified successfully.');
+    return res.status(200).send(challenge);
+  }
+
+  console.warn('[Meta Webhook] Verification token mismatch or invalid mode.');
+  return res.sendStatus(403);
+};
+
+/**
+ * POST /api/meta-social/webhook
+ * Receives real-time Lead Ads and page updates from Meta
+ */
+export const handleMetaWebhook = async (req: Request, res: Response): Promise<any> => {
+  try {
+    const appSecret = process.env.META_APP_SECRET;
+    const signature = req.headers['x-hub-signature-256'] as string | undefined;
+
+    // Strict HMAC signature verification using unmodified raw request body
+    if (appSecret) {
+      if (!signature) {
+        console.warn('[Meta Webhook] Missing x-hub-signature-256 header.');
+        return res.status(401).json({ error: 'MISSING_SIGNATURE' });
+      }
+      const rawBody = (req as any).rawBody || JSON.stringify(req.body);
+      const isValid = verifyMetaWebhookSignature(rawBody, signature, appSecret);
+      if (!isValid) {
+        console.warn('[Meta Webhook] Signature verification failed.');
+        return res.status(401).json({ error: 'INVALID_SIGNATURE' });
+      }
+    }
+
+    const body = req.body;
+
+    // Immediately return 200 OK to Meta to avoid webhook timeout/deactivation
+    res.status(200).send('EVENT_RECEIVED');
+
+    if (body.object === 'page') {
+      const entries = body.entry || [];
+
+      for (const entry of entries) {
+        const pageId = entry.id;
+        const changes = entry.changes || [];
+
+        for (const change of changes) {
+          if (change.field === 'leadgen') {
+            const leadgenId = change.value?.leadgen_id;
+            const formId = change.value?.form_id;
+
+            if (leadgenId) {
+              console.log(`[Meta Webhook] Ingesting leadgen_id: ${leadgenId} for page: ${pageId}`);
+
+              // Look up page access token from SocialAccountConnections
+              const connection = await db.SocialAccountConnection.findOne({
+                where: { accountId: pageId, status: 'ACTIVE' },
+              });
+
+              const resolvedToken = resolveDecryptedToken(connection?.pageAccessTokenEncrypted);
+              const token =
+                resolvedToken ||
+                process.env.META_PAGE_ACCESS_TOKEN ||
+                process.env.META_SYSTEM_USER_TOKEN ||
+                process.env.WHATSAPP_ACCESS_TOKEN ||
+                '';
+
+              if (token) {
+                const leadDetails = await fetchMetaLeadDetails(leadgenId, token);
+                if (leadDetails) {
+                  await ingestMetaLead(leadDetails, pageId);
+                }
+              } else {
+                console.warn(`[Meta Webhook] No access token configured for Page ID ${pageId}. Created lead stub with leadgen_id.`);
+                await ingestMetaLead(
+                  {
+                    id: leadgenId,
+                    created_time: new Date().toISOString(),
+                    form_id: formId,
+                    field_data: [],
+                  },
+                  pageId
+                );
+              }
+            }
+          }
+        }
+      }
+    }
+  } catch (error: any) {
+    console.error('[Meta Webhook Handler Error]:', error?.message);
+  }
+};
+
+/**
+ * GET /api/meta-social/connections
+ * Lists connected Facebook & Instagram accounts
+ */
+export const getAccountConnections = async (_req: AuthRequest, res: Response): Promise<any> => {
+  try {
+    const connections = await db.SocialAccountConnection.findAll({
+      order: [['createdAt', 'DESC']],
+      attributes: { exclude: ['pageAccessTokenEncrypted'] },
+    });
+    return res.status(200).json({ success: true, data: connections });
+  } catch (error: any) {
+    console.error('[Meta Social Connections Error]:', error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * POST /api/meta-social/connections
+ * Saves or updates a social account connection (encrypting access tokens)
+ */
+export const saveAccountConnection = async (req: AuthRequest, res: Response): Promise<any> => {
+  try {
+    const {
+      platform,
+      accountId,
+      accountName,
+      accessToken,
+      tokenExpiresAt,
+      permissions,
+      metadata,
+    } = req.body;
+
+    if (!platform || !accountId) {
+      return res.status(400).json({ success: false, message: 'Platform and accountId are required.' });
+    }
+
+    let pageAccessTokenEncrypted: string | null = null;
+    if (accessToken) {
+      try {
+        pageAccessTokenEncrypted = encryptSecret(accessToken);
+      } catch (_) {
+        pageAccessTokenEncrypted = accessToken; // Fallback if ENCRYPTION_KEY missing in dev
+      }
+    }
+
+    const [connection, created] = await db.SocialAccountConnection.findOrCreate({
+      where: { platform, accountId },
+      defaults: {
+        platform,
+        accountId,
+        accountName: accountName || 'Connected Social Account',
+        pageAccessTokenEncrypted,
+        tokenExpiresAt: tokenExpiresAt ? new Date(tokenExpiresAt) : null,
+        status: 'ACTIVE',
+        permissions: permissions || [],
+        metadata: metadata || {},
+      },
+    });
+
+    if (!created) {
+      await connection.update({
+        accountName: accountName || connection.accountName,
+        pageAccessTokenEncrypted: pageAccessTokenEncrypted || connection.pageAccessTokenEncrypted,
+        tokenExpiresAt: tokenExpiresAt ? new Date(tokenExpiresAt) : connection.tokenExpiresAt,
+        status: 'ACTIVE',
+        permissions: permissions || connection.permissions,
+        metadata: metadata || connection.metadata,
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: `Account connection ${created ? 'created' : 'updated'} successfully.`,
+      data: {
+        id: connection.id,
+        platform: connection.platform,
+        accountId: connection.accountId,
+        accountName: connection.accountName,
+        status: connection.status,
+      },
+    });
+  } catch (error: any) {
+    console.error('[Save Social Connection Error]:', error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * DELETE /api/meta-social/connections/:id
+ * Disconnects / removes a social connection
+ */
+export const deleteAccountConnection = async (req: AuthRequest, res: Response): Promise<any> => {
+  try {
+    const { id } = req.params;
+    const connection = await db.SocialAccountConnection.findByPk(id);
+    if (!connection) {
+      return res.status(404).json({ success: false, message: 'Connection not found' });
+    }
+    await connection.destroy();
+    return res.status(200).json({ success: true, message: 'Social account disconnected successfully.' });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * GET /api/meta-social/pages
+ * Lists Pages and linked Instagram accounts discovered via Meta Graph API
+ */
+export const getManagedPages = async (_req: AuthRequest, res: Response): Promise<any> => {
+  try {
+    const token =
+      process.env.META_SYSTEM_USER_TOKEN ||
+      process.env.META_PAGE_ACCESS_TOKEN ||
+      process.env.WHATSAPP_ACCESS_TOKEN ||
+      '';
+
+    if (!token) {
+      return res.status(200).json({
+        success: true,
+        data: [],
+        connected: false,
+        message: 'No Meta token configured. Please configure META_SYSTEM_USER_TOKEN in backend environment.',
+      });
+    }
+
+    const pages = await fetchConnectedPages(token);
+    return res.status(200).json({ success: true, connected: true, data: pages });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * POST /api/meta-social/publish-post
+ * Publishes content to Facebook Page and/or Instagram Business
+ */
+export const publishSocialPost = async (req: AuthRequest, res: Response): Promise<any> => {
+  try {
+    const { targetPlatform, connectionId, message, link, imageUrl } = req.body;
+
+    if (!message || !targetPlatform) {
+      return res.status(400).json({ success: false, message: 'Message and targetPlatform are required.' });
+    }
+
+    // Resolve connection
+    let pageAccessToken = '';
+    let accountId = '';
+    let igUserId = '';
+
+    if (connectionId) {
+      const conn = await db.SocialAccountConnection.findByPk(connectionId);
+      if (conn) {
+        accountId = conn.accountId;
+        pageAccessToken = resolveDecryptedToken(conn.pageAccessTokenEncrypted);
+        igUserId = conn.metadata?.instagram_business_account?.id || '';
+      }
+    }
+
+    // Fallback to environment tokens
+    if (!pageAccessToken) {
+      pageAccessToken = process.env.META_PAGE_ACCESS_TOKEN || process.env.META_SYSTEM_USER_TOKEN || '';
+      accountId = process.env.META_PAGE_ID || '';
+    }
+
+    if (!pageAccessToken || !accountId) {
+      return res.status(400).json({
+        success: false,
+        isDraftOnly: true,
+        message: 'Social publishing requires an active Page Access Token. Draft generated safely without publishing.',
+        draft: { targetPlatform, message, link, imageUrl, createdAt: new Date().toISOString() },
+      });
+    }
+
+    if (targetPlatform === 'FACEBOOK_PAGE') {
+      const result = await publishFacebookPost(accountId, pageAccessToken, { message, link, imageUrl });
+      if (!result.success) {
+        return res.status(502).json(result);
+      }
+      return res.status(200).json({ success: true, message: 'Published to Facebook Page successfully!', postId: result.postId });
+    } else if (targetPlatform === 'INSTAGRAM_BUSINESS') {
+      const targetIg = igUserId || accountId;
+      if (!imageUrl) {
+        return res.status(400).json({ success: false, message: 'Instagram posts require an image URL.' });
+      }
+      const result = await publishInstagramPost(targetIg, pageAccessToken, { caption: message, imageUrl });
+      if (!result.success) {
+        return res.status(502).json(result);
+      }
+      return res.status(200).json({ success: true, message: 'Published to Instagram Business successfully!', postId: result.postId });
+    }
+
+    return res.status(400).json({ success: false, message: 'Unsupported target platform.' });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * GET /api/meta-social/insights
+ * Returns social engagement metrics
+ */
+export const getSocialInsights = async (req: AuthRequest, res: Response): Promise<any> => {
+  try {
+    const { connectionId } = req.query;
+    let pageAccessToken = '';
+    let accountId = '';
+    let igUserId = '';
+
+    if (connectionId) {
+      const conn = await db.SocialAccountConnection.findByPk(String(connectionId));
+      if (conn) {
+        accountId = conn.accountId;
+        pageAccessToken = resolveDecryptedToken(conn.pageAccessTokenEncrypted);
+        igUserId = conn.metadata?.instagram_business_account?.id || '';
+      }
+    }
+
+    if (!pageAccessToken) {
+      pageAccessToken = process.env.META_PAGE_ACCESS_TOKEN || process.env.META_SYSTEM_USER_TOKEN || '';
+      accountId = process.env.META_PAGE_ID || '';
+    }
+
+    if (!pageAccessToken || !accountId) {
+      return res.status(200).json({
+        success: true,
+        isConfigured: false,
+        message: 'Meta credentials not configured. Configure META_PAGE_ID and META_PAGE_ACCESS_TOKEN for live insights.',
+      });
+    }
+
+    const insights = await fetchSocialInsights(accountId, pageAccessToken, igUserId);
+    return res.status(200).json({ success: true, isConfigured: true, data: insights });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * POST /api/meta-social/test-connection
+ * Tests validity of a provided Meta access token
+ */
+export const testConnection = async (req: AuthRequest, res: Response): Promise<any> => {
+  try {
+    const { token } = req.body;
+    const testTarget = token || process.env.META_SYSTEM_USER_TOKEN || process.env.META_PAGE_ACCESS_TOKEN || '';
+
+    if (!testTarget) {
+      return res.status(400).json({ success: false, message: 'Token is required to test connection.' });
+    }
+
+    const result = await testMetaToken(testTarget);
+    return res.status(200).json({ success: result.valid, ...result });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * GET /api/meta-social/preflight
+ * Secure administrator-only preflight auditing environment variables, token health,
+ * granted permissions, and asset linkages without exposing any secret values.
+ */
+export const getConnectionPreflight = async (_req: AuthRequest, res: Response): Promise<any> => {
+  try {
+    const envAudit = {
+      META_APP_ID: { present: Boolean(process.env.META_APP_ID), configured: Boolean(process.env.META_APP_ID) },
+      META_APP_SECRET: { present: Boolean(process.env.META_APP_SECRET), configured: Boolean(process.env.META_APP_SECRET) },
+      META_PAGE_ID: { present: Boolean(process.env.META_PAGE_ID), configured: Boolean(process.env.META_PAGE_ID) },
+      META_SYSTEM_USER_TOKEN: { present: Boolean(process.env.META_SYSTEM_USER_TOKEN || process.env.META_PAGE_ACCESS_TOKEN), configured: Boolean(process.env.META_SYSTEM_USER_TOKEN || process.env.META_PAGE_ACCESS_TOKEN) },
+      WHATSAPP_PHONE_NUMBER_ID: { present: Boolean(process.env.WHATSAPP_PHONE_NUMBER_ID || process.env.META_PHONE_NUMBER_ID), configured: Boolean(process.env.WHATSAPP_PHONE_NUMBER_ID || process.env.META_PHONE_NUMBER_ID) },
+      WHATSAPP_BUSINESS_ACCOUNT_ID: { present: Boolean(process.env.WHATSAPP_BUSINESS_ACCOUNT_ID), configured: Boolean(process.env.WHATSAPP_BUSINESS_ACCOUNT_ID) },
+      WHATSAPP_WEBHOOK_VERIFY_TOKEN: { present: Boolean(process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN), configured: Boolean(process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN) },
+      META_WEBHOOK_VERIFY_TOKEN: { present: Boolean(process.env.META_WEBHOOK_VERIFY_TOKEN), configured: Boolean(process.env.META_WEBHOOK_VERIFY_TOKEN) },
+      META_AD_ACCOUNT_ID: { present: Boolean(process.env.META_AD_ACCOUNT_ID), configured: Boolean(process.env.META_AD_ACCOUNT_ID) },
+      META_GRAPH_API_VERSION: { present: true, version: META_API_VERSIONS.GRAPH_API },
+      META_MARKETING_API_VERSION: { present: true, version: META_API_VERSIONS.MARKETING_API },
+    };
+
+    const token = process.env.META_SYSTEM_USER_TOKEN || process.env.META_PAGE_ACCESS_TOKEN;
+    let tokenValidation: any = { tested: false, valid: false, status: 'NOT_CONFIGURED', error: 'No Meta token present in environment' };
+
+    let grantedScopes: string[] = [];
+    let managedPages: any[] = [];
+
+    if (token) {
+      const testResult = await testMetaToken(token);
+      tokenValidation = {
+        tested: true,
+        valid: testResult.valid,
+        appId: testResult.appId || (testResult.valid ? process.env.META_APP_ID || 'Verified' : undefined),
+        tokenType: testResult.type || 'SYSTEM_USER',
+        expiresAt: testResult.expiresAt || (testResult.valid ? 'Never (System User)' : undefined),
+        scopes: testResult.scopes || [],
+        error: testResult.error,
+      };
+      grantedScopes = testResult.scopes || [];
+
+      if (testResult.valid) {
+        managedPages = await fetchConnectedPages(token);
+      }
+    }
+
+    const hasScope = (scope: string) => grantedScopes.includes(scope);
+
+    // Capabilities breakdown based on actual permissions and configuration
+    const pageId = process.env.META_PAGE_ID;
+    const pageMatch = managedPages.find((p: any) => p.id === pageId);
+
+    const capabilities = {
+      facebookPage: {
+        configured: Boolean(pageId),
+        assetFoundInToken: Boolean(pageMatch),
+        permissionGranted: hasScope('pages_manage_posts') && hasScope('pages_read_engagement'),
+        status: !pageId
+          ? 'CONFIGURATION_REQUIRED'
+          : !tokenValidation.valid
+          ? 'TOKEN_INVALID'
+          : hasScope('pages_manage_posts')
+          ? 'READY'
+          : 'INSUFFICIENT_PERMISSIONS',
+      },
+      instagram: {
+        linked: Boolean(pageMatch?.instagram_business_account),
+        instagramUsername: pageMatch?.instagram_business_account?.username || null,
+        publishingPermissionGranted: hasScope('instagram_basic') && hasScope('instagram_content_publish'),
+        status: !pageMatch?.instagram_business_account
+          ? 'NO_LINKED_ACCOUNT'
+          : hasScope('instagram_content_publish')
+          ? 'READY'
+          : 'INSUFFICIENT_PERMISSIONS',
+      },
+      whatsApp: {
+        configured: Boolean(process.env.WHATSAPP_PHONE_NUMBER_ID || process.env.META_PHONE_NUMBER_ID),
+        wabaConfigured: Boolean(process.env.WHATSAPP_BUSINESS_ACCOUNT_ID),
+        verifyTokenConfigured: Boolean(process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN),
+        messagingPermissionGranted: hasScope('whatsapp_business_messaging'),
+        status: !(process.env.WHATSAPP_PHONE_NUMBER_ID || process.env.META_PHONE_NUMBER_ID)
+          ? 'CONFIGURATION_REQUIRED'
+          : !process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN
+          ? 'VERIFY_TOKEN_MISSING'
+          : hasScope('whatsapp_business_messaging') || tokenValidation.valid
+          ? 'READY'
+          : 'INSUFFICIENT_PERMISSIONS',
+      },
+      leadAds: {
+        verifyTokenConfigured: Boolean(process.env.META_WEBHOOK_VERIFY_TOKEN),
+        retrievalPermissionGranted: hasScope('leads_retrieval'),
+        status: !process.env.META_WEBHOOK_VERIFY_TOKEN
+          ? 'VERIFY_TOKEN_MISSING'
+          : hasScope('leads_retrieval') || tokenValidation.valid
+          ? 'READY'
+          : 'INSUFFICIENT_PERMISSIONS',
+      },
+      marketingApi: {
+        configured: Boolean(process.env.META_AD_ACCOUNT_ID),
+        apiVersion: META_API_VERSIONS.MARKETING_API,
+        adsPermissionGranted: hasScope('ads_read') || hasScope('ads_management'),
+        status: !process.env.META_AD_ACCOUNT_ID
+          ? 'CONFIGURATION_REQUIRED'
+          : hasScope('ads_read') || hasScope('ads_management')
+          ? 'READY'
+          : 'INSUFFICIENT_PERMISSIONS',
+      },
+    };
+
+    return res.status(200).json({
+      success: true,
+      timestamp: new Date().toISOString(),
+      environmentCheck: envAudit,
+      tokenValidation,
+      capabilities,
+    });
+  } catch (error: any) {
+    console.error('[Connection Preflight Error]:', error);
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};

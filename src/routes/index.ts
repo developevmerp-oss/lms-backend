@@ -14,6 +14,14 @@ import paymentRoutes from './payment.routes';
 import classRoutes from './class.routes';
 import uploadRoutes from './upload.routes';
 import marketingTrackingRoutes from './marketingTracking.routes';
+import adminAssistantRoutes from './adminAssistant.routes';
+import studentAssistantRoutes from './studentAssistant.routes';
+import crmRoutes from './crm.routes';
+import whatsappRoutes from './whatsapp.routes';
+import metaSocialRoutes from './metaSocial.routes';
+import adsReportingRoutes from './adsReporting.routes';
+import workflowRoutes from './workflow.routes';
+import usageCostRoutes from './usageCost.routes';
 
 const router = Router();
 
@@ -27,10 +35,18 @@ router.use('/certificates', certificateRoutes);
 router.use('/portfolio', portfolioRoutes);
 router.use('/portfolios', portfolioRoutes);
 router.use('/admin', adminRoutes);
+router.use('/admin/assistant', adminAssistantRoutes);
+router.use('/admin/crm', crmRoutes);
+router.use('/student/assistant', studentAssistantRoutes);
 router.use('/webinar', webinarRoutes);
 router.use('/payments', paymentRoutes);
 router.use('/classes', classRoutes);
 router.use('/upload', uploadRoutes);
 router.use('/marketing-tracking', marketingTrackingRoutes);
+router.use('/whatsapp', whatsappRoutes);
+router.use('/meta-social', metaSocialRoutes);
+router.use('/ads', adsReportingRoutes);
+router.use('/admin/workflows', workflowRoutes);
+router.use('/admin/usage', usageCostRoutes);
 
 export default router;

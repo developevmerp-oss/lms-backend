@@ -1,10 +1,13 @@
 import { Request, Response } from 'express';
 import { MarketingTrackingSetting } from '../models/marketingTrackingSetting';
 
-// Validate Pixel ID format (standard Meta Pixel IDs are 15-16 digit numbers, but allow flexible numeric strings)
-const isValidPixelId = (pixelId: string): boolean => {
+// Validate Pixel / Measurement ID format
+const isValidPixelId = (pixelId: string, platform = 'META'): boolean => {
   if (!pixelId) return false;
   const trimmed = pixelId.trim();
+  if (platform === 'GOOGLE_ANALYTICS') {
+    return /^(G-[A-Za-z0-9]+|UA-[0-9]+-[0-9]+)$/i.test(trimmed);
+  }
   return /^[0-9]{6,25}$/.test(trimmed);
 };
 
@@ -12,11 +15,13 @@ const isValidPixelId = (pixelId: string): boolean => {
 // Safe, sanitized endpoint consumed by the frontend SPA
 export const getPublicTrackingConfig = async (_req: Request, res: Response): Promise<any> => {
   try {
-    const metaSetting = await MarketingTrackingSetting.findOne({
-      where: { platform: 'META' },
-    });
+    const [metaSetting, gaSetting] = await Promise.all([
+      MarketingTrackingSetting.findOne({ where: { platform: 'META' } }),
+      MarketingTrackingSetting.findOne({ where: { platform: 'GOOGLE_ANALYTICS' } }),
+    ]);
 
     const isMetaActive = Boolean(metaSetting?.enabled && metaSetting?.pixelId && metaSetting.pixelId.trim().length > 0);
+    const isGAActive = Boolean(gaSetting?.enabled && gaSetting?.pixelId && gaSetting.pixelId.trim().length > 0);
 
     return res.status(200).json({
       meta: {
@@ -33,6 +38,20 @@ export const getPublicTrackingConfig = async (_req: Request, res: Response): Pro
           purchase: metaSetting ? Boolean(metaSetting.trackPurchase) : true,
         },
       },
+      googleAnalytics: {
+        enabled: isGAActive,
+        measurementId: isGAActive ? gaSetting!.pixelId!.trim() : '',
+        events: {
+          pageView: gaSetting ? Boolean(gaSetting.trackPageView) : true,
+          viewContent: gaSetting ? Boolean(gaSetting.trackViewContent) : true,
+          lead: gaSetting ? Boolean(gaSetting.trackLead) : true,
+          registration: gaSetting ? Boolean(gaSetting.trackRegistration) : true,
+          contact: gaSetting ? Boolean(gaSetting.trackContact) : true,
+          booking: gaSetting ? Boolean(gaSetting.trackBooking) : true,
+          checkout: gaSetting ? Boolean(gaSetting.trackCheckout) : true,
+          purchase: gaSetting ? Boolean(gaSetting.trackPurchase) : true,
+        },
+      },
     });
   } catch (error: any) {
     console.error('Error fetching public tracking config:', error?.message);
@@ -41,6 +60,20 @@ export const getPublicTrackingConfig = async (_req: Request, res: Response): Pro
       meta: {
         enabled: false,
         pixelId: '',
+        events: {
+          pageView: false,
+          viewContent: false,
+          lead: false,
+          registration: false,
+          contact: false,
+          booking: false,
+          checkout: false,
+          purchase: false,
+        },
+      },
+      googleAnalytics: {
+        enabled: false,
+        measurementId: '',
         events: {
           pageView: false,
           viewContent: false,
@@ -82,11 +115,30 @@ export const getAdminTrackingSettings = async (_req: Request, res: Response): Pr
       settings = [metaSetting, ...settings];
     }
 
+    let gaSetting = settings.find((s) => s.platform === 'GOOGLE_ANALYTICS');
+    if (!gaSetting) {
+      gaSetting = await MarketingTrackingSetting.create({
+        platform: 'GOOGLE_ANALYTICS',
+        pixelId: '',
+        enabled: false,
+        trackPageView: true,
+        trackViewContent: true,
+        trackLead: true,
+        trackRegistration: true,
+        trackContact: true,
+        trackBooking: true,
+        trackCheckout: true,
+        trackPurchase: true,
+      });
+      settings = [...settings, gaSetting];
+    }
+
     return res.status(200).json({
       success: true,
       data: settings,
       settings,
       meta: metaSetting,
+      googleAnalytics: gaSetting,
     });
   } catch (error: any) {
     console.error('Error in getAdminTrackingSettings:', error);
@@ -117,16 +169,18 @@ export const saveAdminTrackingSettings = async (req: Request, res: Response): Pr
 
     const trimmedPixelId = typeof pixelId === 'string' ? pixelId.trim() : '';
 
-    // If admin is attempting to enable tracking, validate the Pixel ID
-    if (enabled && platform === 'META') {
+    // If admin is attempting to enable tracking, validate the ID
+    if (enabled) {
       if (!trimmedPixelId) {
         return res.status(400).json({
-          message: 'Pixel ID is required when Meta Pixel is enabled.',
+          message: `${platform === 'GOOGLE_ANALYTICS' ? 'Measurement ID' : 'Pixel ID'} is required when tracking is enabled.`,
         });
       }
-      if (!isValidPixelId(trimmedPixelId)) {
+      if (!isValidPixelId(trimmedPixelId, platform)) {
         return res.status(400).json({
-          message: 'Invalid Meta Pixel ID. Meta Pixel IDs are typically 15-16 digit numbers.',
+          message: platform === 'GOOGLE_ANALYTICS'
+            ? 'Invalid Google Analytics ID. Format must be G-XXXXXXXXXX (GA4) or UA-XXXXX-Y.'
+            : 'Invalid Meta Pixel ID. Meta Pixel IDs are typically 15-16 digit numbers.',
         });
       }
     }
@@ -206,12 +260,18 @@ export const updateAdminTrackingSettings = async (req: Request, res: Response): 
     const trimmedPixelId = pixelId !== undefined ? (typeof pixelId === 'string' ? pixelId.trim() : '') : setting.pixelId;
     const nextEnabled = enabled !== undefined ? Boolean(enabled) : setting.enabled;
 
-    if (nextEnabled && setting.platform === 'META') {
+    if (nextEnabled) {
       if (!trimmedPixelId) {
-        return res.status(400).json({ message: 'Pixel ID cannot be empty when Meta Pixel is enabled.' });
+        return res.status(400).json({
+          message: `${setting.platform === 'GOOGLE_ANALYTICS' ? 'Measurement ID' : 'Pixel ID'} cannot be empty when tracking is enabled.`,
+        });
       }
-      if (!isValidPixelId(trimmedPixelId)) {
-        return res.status(400).json({ message: 'Invalid Meta Pixel ID format.' });
+      if (!isValidPixelId(trimmedPixelId, setting.platform)) {
+        return res.status(400).json({
+          message: setting.platform === 'GOOGLE_ANALYTICS'
+            ? 'Invalid Google Analytics ID format. Expected format: G-XXXXXXXXXX.'
+            : 'Invalid Meta Pixel ID format.',
+        });
       }
     }
 
