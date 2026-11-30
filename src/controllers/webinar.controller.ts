@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import WebinarRegistration from '../models/webinarRegistration';
 import WebinarEvent from '../models/webinarEvent';
 import { Op } from 'sequelize';
+import { sendWhatsAppNotification } from '../services/whatsAppOutbound.service';
 import { reserveWebinarSeat, sendSeatEmails, DEFAULT_WHATSAPP_URL, DEFAULT_WEBINAR_TITLE } from '../services/webinarSeat.service';
 
 // Helper to format relative time
@@ -151,9 +152,17 @@ export const registerLead = async (req: Request, res: Response): Promise<void> =
     const whatsappUrl = activeEvent?.whatsappGroupUrl || DEFAULT_WHATSAPP_URL;
     const zoomUrl = activeEvent?.zoomJoinUrl || 'Emailed directly to your registered address';
 
-    // One email: successfully registered + webinar join link + login button.
-    // Fire-and-forget so a slow or failing mail service never delays or breaks the registration.
-    sendSeatEmails({ registration, activeEvent }).catch(() => {});
+    // Automated WhatsApp Lead & Masterclass Seat Confirmation
+    try {
+      if (cleanPhone) {
+        const eventTitle = activeEvent?.title || 'Resin Mastery Masterclass — Live with Vrajangna Patel';
+        sendWhatsAppNotification({
+          leadId: registration.id,
+          phoneNumber: cleanPhone,
+          text: `🎨 *Ravishing Art Hub — Masterclass Seat Reserved!*\n\nHi ${registration.name}, your seat is officially confirmed for *${eventTitle}*!\n\n📅 Date & Time: ${activeEvent?.scheduledAt ? new Date(activeEvent.scheduledAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }) : 'Live Session'}\n\n👉 Join our VIP WhatsApp Community for session materials and reminders:\n${whatsappUrl}\n\nSee you in class! ✨`,
+        }).catch((err) => console.warn('⚠️ [WhatsApp Webinar Notification Note]:', err?.message));
+      }
+    } catch (_) { }
 
     res.status(200).json({
       success: true,

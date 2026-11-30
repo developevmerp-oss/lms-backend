@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import db from '../models';
+import { sendWhatsAppNotification } from '../services/whatsAppOutbound.service';
 import { sendPasswordResetOtpEmail } from '../services/email.service';
 import { sendStudentWelcomeEmail } from '../services/welcomeEmail';
 
@@ -64,6 +65,17 @@ export const register = async (req: Request, res: Response): Promise<any> => {
       JWT_SECRET,
       { expiresIn: '30d' }
     );
+
+    // Automated WhatsApp Welcome Notification
+    try {
+      if (user.phone) {
+        sendWhatsAppNotification({
+          userId: user.id,
+          phoneNumber: user.phone,
+          text: `🎨 *Welcome to Ravishing Art Hub!*\n\nHi ${user.name}, your student account has been created successfully!\n\nAccess your courses, dashboard, and daily art routine here:\nhttps://www.ravishingarthub.com/login\n\nEmail: ${user.email}\n\nHappy Learning & Creating! ✨`,
+        }).catch((err) => console.warn('⚠️ [WhatsApp Welcome Notification Note]:', err?.message));
+      }
+    } catch (_) {}
 
     res.status(201).json({
       message: isL0Requested

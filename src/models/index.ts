@@ -27,6 +27,25 @@ import LevelOffer from './levelOffer';
 import PaymentTransaction from './paymentTransaction';
 import StudentInstallmentPlan from './studentInstallmentPlan';
 import MarketingTrackingSetting from './marketingTrackingSetting';
+import CrmLead from './crmLead';
+import CrmActivity from './crmActivity';
+import CrmFollowUp from './crmFollowUp';
+import CrmLeadWebinarRegistration from './crmLeadWebinarRegistration';
+
+// Marketing, Automation & Social Models
+import SocialAccountConnection from './socialAccountConnection';
+import AutomationWorkflow from './automationWorkflow';
+import WorkflowExecutionLog from './workflowExecutionLog';
+import IntegrationUsageLog from './integrationUsageLog';
+
+// WhatsApp Subsystem Models (Phase 1)
+import WhatsAppMessageQueue from './whatsAppMessageQueue';
+import WhatsAppWebhookReceipt from './whatsAppWebhookReceipt';
+import WhatsAppConsentMaster from './whatsAppConsentMaster';
+import WhatsAppConsentLedger from './whatsAppConsentLedger';
+import WhatsAppConsentEvidence from './whatsAppConsentEvidence';
+import WhatsAppLegalHold from './whatsAppLegalHold';
+import WhatsAppAdminAuditLog from './whatsAppAdminAuditLog';
 
 const db: any = {};
 
@@ -60,6 +79,24 @@ db.LevelOffer = LevelOffer;
 db.PaymentTransaction = PaymentTransaction;
 db.StudentInstallmentPlan = StudentInstallmentPlan;
 db.MarketingTrackingSetting = MarketingTrackingSetting;
+db.CrmLead = CrmLead;
+db.CrmActivity = CrmActivity;
+db.CrmFollowUp = CrmFollowUp;
+db.CrmLeadWebinarRegistration = CrmLeadWebinarRegistration;
+
+db.SocialAccountConnection = SocialAccountConnection;
+db.AutomationWorkflow = AutomationWorkflow;
+db.WorkflowExecutionLog = WorkflowExecutionLog;
+db.IntegrationUsageLog = IntegrationUsageLog;
+
+// WhatsApp Subsystem Models
+db.WhatsAppMessageQueue = WhatsAppMessageQueue;
+db.WhatsAppWebhookReceipt = WhatsAppWebhookReceipt;
+db.WhatsAppConsentMaster = WhatsAppConsentMaster;
+db.WhatsAppConsentLedger = WhatsAppConsentLedger;
+db.WhatsAppConsentEvidence = WhatsAppConsentEvidence;
+db.WhatsAppLegalHold = WhatsAppLegalHold;
+db.WhatsAppAdminAuditLog = WhatsAppAdminAuditLog;
 
 // Setup manual associations
 User.hasOne(Skill, { foreignKey: 'userId', as: 'skills' });
@@ -100,6 +137,38 @@ ClassAttendance.belongsTo(LiveClass, { foreignKey: 'classId', as: 'class' });
 
 User.hasMany(ClassAttendance, { foreignKey: 'userId', as: 'classAttendances' });
 ClassAttendance.belongsTo(User, { foreignKey: 'userId', as: 'user' });
+
+// CRM Associations
+CrmLead.hasMany(CrmActivity, { foreignKey: 'leadId', as: 'activities' });
+CrmActivity.belongsTo(CrmLead, { foreignKey: 'leadId', as: 'lead' });
+
+CrmLead.hasMany(CrmFollowUp, { foreignKey: 'leadId', as: 'followUps' });
+CrmFollowUp.belongsTo(CrmLead, { foreignKey: 'leadId', as: 'lead' });
+
+CrmLead.belongsToMany(WebinarRegistration, {
+  through: CrmLeadWebinarRegistration,
+  foreignKey: 'leadId',
+  otherKey: 'webinarRegistrationId',
+  as: 'webinarRegistrations',
+});
+WebinarRegistration.belongsToMany(CrmLead, {
+  through: CrmLeadWebinarRegistration,
+  foreignKey: 'webinarRegistrationId',
+  otherKey: 'leadId',
+  as: 'crmLeads',
+});
+
+CrmLead.hasMany(CrmLeadWebinarRegistration, { foreignKey: 'leadId', as: 'webinarMappings' });
+CrmLeadWebinarRegistration.belongsTo(CrmLead, { foreignKey: 'leadId', as: 'lead' });
+CrmLeadWebinarRegistration.belongsTo(WebinarRegistration, { foreignKey: 'webinarRegistrationId', as: 'registration' });
+CrmLeadWebinarRegistration.belongsTo(WebinarEvent, { foreignKey: 'webinarEventId', as: 'webinarEvent' });
+
+CrmLead.belongsTo(User, { foreignKey: 'assignedAdminId', as: 'assignedAdmin' });
+CrmLead.belongsTo(User, { foreignKey: 'convertedStudentId', as: 'convertedStudent' });
+CrmLead.belongsTo(PaymentTransaction, { foreignKey: 'convertedTransactionId', as: 'convertedTransaction' });
+
+AutomationWorkflow.hasMany(WorkflowExecutionLog, { foreignKey: 'workflowId', as: 'executionLogs' });
+WorkflowExecutionLog.belongsTo(AutomationWorkflow, { foreignKey: 'workflowId', as: 'workflow' });
 
 // Setup associations
 Object.keys(db).forEach((modelName) => {

@@ -1,0 +1,394 @@
+import db from '../models';
+import { normalizeEmail, normalizePhone, detectDuplicatesAndConflicts, logCrmActivity } from './crm.service';
+import { getGraphApiBaseUrl, getInstagramApiBaseUrl } from '../config/metaApiVersions';
+
+export interface MetaLeadFieldData {
+  name: string;
+  values: string[];
+}
+
+export interface MetaLeadPayload {
+  id: string;
+  created_time: string;
+  ad_id?: string;
+  ad_name?: string;
+  adset_id?: string;
+  adset_name?: string;
+  campaign_id?: string;
+  campaign_name?: string;
+  form_id?: string;
+  field_data?: MetaLeadFieldData[];
+}
+
+/**
+ * Fetch lead details from Meta Graph API given a leadgen_id and access token
+ */
+export async function fetchMetaLeadDetails(leadgenId: string, pageAccessToken: string): Promise<MetaLeadPayload | null> {
+  try {
+    const url = `${getGraphApiBaseUrl()}/${leadgenId}?access_token=${encodeURIComponent(pageAccessToken)}`;
+    const res = await fetch(url);
+    if (!res.ok) {
+      const errText = await res.text();
+      console.error(`[MetaSocialService] Failed to fetch leadgen ${leadgenId}:`, errText);
+      return null;
+    }
+    const data = await res.json();
+    return data as MetaLeadPayload;
+  } catch (err: any) {
+    console.error(`[MetaSocialService] Graph API error fetching leadgen ${leadgenId}:`, err?.message);
+    return null;
+  }
+}
+
+/**
+ * Ingest a Meta Lead Ads event into LMS CRM with deduplication and conflict checks
+ */
+export async function ingestMetaLead(leadData: MetaLeadPayload, pageId?: string): Promise<{ success: boolean; leadId?: string; reason?: string }> {
+  try {
+    // 1. Strict Webhook Retry Deduplication by fbLeadgenId
+    if (leadData.id) {
+      const existingLeadgen = await db.CrmLead.findOne({
+        where: { fbLeadgenId: leadData.id },
+      });
+      if (existingLeadgen) {
+        return {
+          success: true,
+          leadId: existingLeadgen.id,
+          reason: 'Duplicate Meta leadgen_id already ingested',
+        };
+      }
+    }
+
+    let fullName = 'Meta Lead';
+    let email: string | null = null;
+    let phone: string | null = null;
+    let city: string | null = null;
+    let courseInterest: string | null = null;
+
+    if (Array.isArray(leadData.field_data)) {
+      for (const field of leadData.field_data) {
+        const key = (field.name || '').toLowerCase();
+        const val = field.values?.[0] || '';
+
+        if (key.includes('full_name') || key.includes('name')) {
+          fullName = val.trim() || fullName;
+        } else if (key.includes('email')) {
+          email = val.trim() || null;
+        } else if (key.includes('phone') || key.includes('mobile')) {
+          phone = val.trim() || null;
+        } else if (key.includes('city') || key.includes('location')) {
+          city = val.trim() || null;
+        } else if (key.includes('course') || key.includes('tier') || key.includes('program')) {
+          courseInterest = val.trim() || null;
+        }
+      }
+    }
+
+    const normEmail = normalizeEmail(email);
+    const normPhone = normalizePhone(phone);
+
+    // Duplicate check across existing email & phone
+    const check = await detectDuplicatesAndConflicts(email, phone);
+
+    if (check.isDuplicate && (check.leadByEmail || check.leadByPhone)) {
+      const existing = check.leadByEmail || check.leadByPhone;
+      // Update attribution if previously missing
+      await existing.update({
+        fbLeadgenId: leadData.id,
+        adCampaignId: leadData.campaign_id || existing.adCampaignId,
+        adCampaignName: leadData.campaign_name || existing.adCampaignName,
+        adSetId: leadData.adset_id || existing.adSetId,
+        adId: leadData.ad_id || existing.adId,
+      });
+
+      await logCrmActivity(
+        existing.id,
+        'notes_added',
+        'Duplicate Meta Lead Ad Ingestion',
+        `Meta Lead Ad submitted (Form: ${leadData.form_id || 'N/A'}, Campaign: ${leadData.campaign_name || 'N/A'}), linked to existing profile.`,
+        null
+      );
+
+      return { success: true, leadId: existing.id, reason: 'Updated existing lead attribution' };
+    }
+
+    // Create new CrmLead
+    const newLead = await db.CrmLead.create({
+      fullName,
+      email,
+      normalizedEmail: normEmail,
+      phone,
+      normalizedPhone: normPhone,
+      city,
+      source: 'facebook_lead_ad',
+      interestedCourseOrTier: courseInterest,
+      status: 'new',
+      priority: 'hot', // Meta Lead Ads express immediate purchase intent
+      notes: `Meta Lead Ad Form ID: ${leadData.form_id || 'N/A'} | Campaign: ${leadData.campaign_name || 'N/A'}`,
+      whatsappOptIn: true, // Opt-in captured on instant lead form
+      consentSource: 'facebook_lead_ad_form',
+      consentDate: new Date(),
+      fbLeadgenId: leadData.id,
+      adCampaignId: leadData.campaign_id || null,
+      adCampaignName: leadData.campaign_name || null,
+      adSetId: leadData.adset_id || null,
+      adId: leadData.ad_id || null,
+      hasConflict: check.hasConflict,
+      conflictNotes: check.conflictMessage || null,
+    });
+
+    await logCrmActivity(
+      newLead.id,
+      'notes_added',
+      'Meta Lead Ad Created',
+      `Auto-captured via Facebook Lead Ads from Campaign: ${leadData.campaign_name || leadData.campaign_id || 'N/A'}`,
+      null
+    );
+
+    return { success: true, leadId: newLead.id };
+  } catch (err: any) {
+    console.error('[MetaSocialService] ingestMetaLead error:', err?.message);
+    return { success: false, reason: err?.message };
+  }
+}
+
+/**
+ * Fetch Facebook Pages and linked Instagram Business accounts managed by the connected token
+ */
+export async function fetchConnectedPages(userOrSystemToken: string): Promise<any[]> {
+  try {
+    const url = `${getGraphApiBaseUrl()}/me/accounts?fields=id,name,access_token,category,tasks,instagram_business_account{id,username,name,profile_picture_url}&access_token=${encodeURIComponent(userOrSystemToken)}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+    if (!res.ok) {
+      const err = await res.text();
+      console.warn('[MetaSocialService] fetchConnectedPages error:', err);
+      return [];
+    }
+    const data: any = await res.json();
+    return data?.data || [];
+  } catch (err: any) {
+    console.warn('[MetaSocialService] fetchConnectedPages exception:', err?.message);
+    return [];
+  }
+}
+
+/**
+ * Publish a feed post or photo post to a Facebook Page via Meta Graph API
+ */
+export async function publishFacebookPost(
+  pageId: string,
+  pageAccessToken: string,
+  content: { message: string; link?: string; imageUrl?: string }
+): Promise<{ success: boolean; postId?: string; error?: string }> {
+  try {
+    let endpoint = `${getGraphApiBaseUrl()}/${pageId}/feed`;
+    let body: any = {
+      message: content.message,
+      access_token: pageAccessToken,
+    };
+
+    if (content.imageUrl) {
+      endpoint = `${getGraphApiBaseUrl()}/${pageId}/photos`;
+      body = {
+        url: content.imageUrl,
+        caption: content.message,
+        access_token: pageAccessToken,
+      };
+    } else if (content.link) {
+      body.link = content.link;
+    }
+
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    const data: any = await res.json();
+    if (!res.ok || data.error) {
+      return { success: false, error: data.error?.message || 'Failed to publish post to Facebook Page' };
+    }
+
+    return { success: true, postId: data.id || data.post_id };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Network error publishing to Facebook' };
+  }
+}
+
+/**
+ * Publish an image container post to Instagram Business Account via Meta Graph API
+ * Features container readiness polling before publish call
+ */
+export async function publishInstagramPost(
+  igUserId: string,
+  accessToken: string,
+  content: { caption: string; imageUrl: string }
+): Promise<{ success: boolean; postId?: string; error?: string }> {
+  try {
+    // Validate public HTTP/HTTPS URL
+    if (
+      !/^https?:\/\//i.test(content.imageUrl) ||
+      /localhost|127\.0\.0\.1|192\.168\./i.test(content.imageUrl)
+    ) {
+      return {
+        success: false,
+        error: 'Instagram requires a publicly accessible HTTP/HTTPS image URL. Localhost URLs are rejected by Meta.',
+      };
+    }
+
+    // Step 1: Create media container
+    const containerUrl = `${getInstagramApiBaseUrl()}/${igUserId}/media`;
+    const containerRes = await fetch(containerUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        image_url: content.imageUrl,
+        caption: content.caption,
+        access_token: accessToken,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    const containerData: any = await containerRes.json();
+    if (!containerRes.ok || !containerData.id) {
+      return { success: false, error: containerData.error?.message || 'Failed to create Instagram media container' };
+    }
+
+    const creationId = containerData.id;
+
+    // Step 2: Poll container status to verify it has finished processing
+    let isReady = false;
+    let attempts = 0;
+    const maxAttempts = 6;
+
+    while (!isReady && attempts < maxAttempts) {
+      attempts++;
+      const statusUrl = `${getInstagramApiBaseUrl()}/${creationId}?fields=status_code,status&access_token=${encodeURIComponent(accessToken)}`;
+      const statusRes = await fetch(statusUrl, { signal: AbortSignal.timeout(8000) });
+
+      if (statusRes.ok) {
+        const statusData: any = await statusRes.json();
+        const code = statusData.status_code;
+        if (code === 'FINISHED') {
+          isReady = true;
+          break;
+        } else if (code === 'ERROR' || code === 'EXPIRED') {
+          return {
+            success: false,
+            error: `Instagram container processing failed (${code}): ${statusData.status || 'Media could not be processed'}`,
+          };
+        }
+      }
+
+      if (!isReady && attempts < maxAttempts) {
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+    }
+
+    // Step 3: Publish media container
+    const publishUrl = `${getInstagramApiBaseUrl()}/${igUserId}/media_publish`;
+    const publishRes = await fetch(publishUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        creation_id: creationId,
+        access_token: accessToken,
+      }),
+      signal: AbortSignal.timeout(15000),
+    });
+
+    const publishData: any = await publishRes.json();
+    if (!publishRes.ok || !publishData.id) {
+      return { success: false, error: publishData.error?.message || 'Failed to publish Instagram media' };
+    }
+
+    return { success: true, postId: publishData.id };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Network error publishing to Instagram' };
+  }
+}
+
+/**
+ * Fetch Facebook Page and Instagram engagement metrics and insights
+ */
+export async function fetchSocialInsights(
+  pageId: string,
+  pageAccessToken: string,
+  igUserId?: string
+): Promise<any> {
+  const result: any = { page: null, instagram: null };
+
+  try {
+    const pageUrl = `${getGraphApiBaseUrl()}/${pageId}?fields=id,name,fan_count,followers_count&access_token=${encodeURIComponent(pageAccessToken)}`;
+    const pageRes = await fetch(pageUrl, { signal: AbortSignal.timeout(8000) });
+    if (pageRes.ok) {
+      result.page = await pageRes.json();
+    }
+  } catch (e: any) {
+    console.warn('[MetaSocialService] Page insights error:', e?.message);
+  }
+
+  if (igUserId) {
+    try {
+      const igUrl = `${getInstagramApiBaseUrl()}/${igUserId}?fields=id,username,name,followers_count,follows_count,media_count,profile_picture_url&access_token=${encodeURIComponent(pageAccessToken)}`;
+      const igRes = await fetch(igUrl, { signal: AbortSignal.timeout(8000) });
+      if (igRes.ok) {
+        result.instagram = await igRes.json();
+      }
+    } catch (e: any) {
+      console.warn('[MetaSocialService] Instagram insights error:', e?.message);
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Test and inspect access token health and permissions
+ */
+export async function testMetaToken(token: string): Promise<{
+  valid: boolean;
+  name?: string;
+  id?: string;
+  appId?: string;
+  type?: string;
+  expiresAt?: string;
+  scopes?: string[];
+  error?: string;
+}> {
+  try {
+    const url = `${getGraphApiBaseUrl()}/me?fields=id,name&access_token=${encodeURIComponent(token)}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    const data: any = await res.json();
+    if (!res.ok || data.error) {
+      return { valid: false, error: data.error?.message || 'Token verification failed' };
+    }
+
+    let scopes: string[] = [];
+    let appId: string | undefined = undefined;
+    let type: string | undefined = undefined;
+    let expiresAt: string | undefined = undefined;
+
+    try {
+      const debugUrl = `${getGraphApiBaseUrl()}/debug_token?input_token=${encodeURIComponent(token)}&access_token=${encodeURIComponent(token)}`;
+      const debugRes = await fetch(debugUrl, { signal: AbortSignal.timeout(8000) });
+      if (debugRes.ok) {
+        const debugData: any = await debugRes.json();
+        scopes = debugData?.data?.scopes || [];
+        appId = debugData?.data?.app_id;
+        type = debugData?.data?.type;
+        if (debugData?.data?.expires_at === 0) {
+          expiresAt = 'Never (Permanent System User Token)';
+        } else if (debugData?.data?.expires_at) {
+          expiresAt = new Date(debugData.data.expires_at * 1000).toISOString();
+        }
+      }
+    } catch (_) {}
+
+    return { valid: true, id: data.id, name: data.name, appId, type, expiresAt, scopes };
+  } catch (err: any) {
+    return { valid: false, error: err?.message || 'Network timeout inspecting Meta token' };
+  }
+}
+
