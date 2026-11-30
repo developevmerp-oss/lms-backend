@@ -61,6 +61,13 @@ UserCourse.init(
     sequelize,
     modelName: 'UserCourse',
     tableName: 'UserCourses',
+    indexes: [
+      {
+        unique: true,
+        fields: ['userId', 'courseId'],
+        name: 'idx_user_courses_user_course_unique',
+      },
+    ],
   }
 );
 

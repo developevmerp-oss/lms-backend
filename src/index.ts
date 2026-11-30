@@ -34,7 +34,15 @@ app.use((req, res, next) => {
 // NOTE: Limit was reduced from 500mb to 10mb to prevent large payloads from
 // burning Neon's monthly network transfer quota. For file uploads, use
 // multipart/form-data with multer (which streams to disk, not through JSON).
-app.use(express.json({ limit: '10mb' }));
+// Capture raw body buffer for authentic Meta / WhatsApp webhook HMAC-SHA256 signature verification.
+app.use(
+  express.json({
+    limit: '10mb',
+    verify: (req: any, _res, buf) => {
+      req.rawBody = buf;
+    },
+  })
+);
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
 
 // Moves base64 images/PDFs/videos out of request bodies into Cloudinary BEFORE they reach the

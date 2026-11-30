@@ -63,6 +63,7 @@ export const runAutoMigrations = async (sequelize: Sequelize) => {
     `ALTER TABLE "UserCourses" ADD COLUMN IF NOT EXISTS "enrolledAt" TIMESTAMP WITH TIME ZONE DEFAULT NOW();`,
     `ALTER TABLE "UserCourses" ADD COLUMN IF NOT EXISTS "expiresAt" TIMESTAMP WITH TIME ZONE;`,
     `ALTER TABLE "UserCourses" ADD COLUMN IF NOT EXISTS "validityMonths" INTEGER;`,
+    // Safe Unique Index for UserCourses is handled idempotently with duplicate detection in migrateUserCourseUniqueConstraint() below
     `ALTER TABLE "Courses" ADD COLUMN IF NOT EXISTS "price" VARCHAR(255);`,
     `ALTER TABLE "Courses" ALTER COLUMN "levelCode" DROP NOT NULL;`,
     `ALTER TABLE "PaymentTransactions" ADD COLUMN IF NOT EXISTS "courseId" UUID;`,
@@ -294,6 +295,312 @@ export const runAutoMigrations = async (sequelize: Sequelize) => {
       "createdAt" TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
       "updatedAt" TIMESTAMP WITH TIME ZONE DEFAULT NOW()
     );`,
+
+    // --- CRM CORE & LEAD MANAGEMENT TABLES ---
+    `CREATE TABLE IF NOT EXISTS "CrmLeads" (
+      "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      "fullName" VARCHAR(255) NOT NULL,
+      "email" VARCHAR(255),
+      "normalizedEmail" VARCHAR(255),
+      "phone" VARCHAR(100),
+      "normalizedPhone" VARCHAR(100),
+      "city" VARCHAR(100),
+      "source" VARCHAR(50) DEFAULT 'website_enquiry',
+      "interestedCourseOrTier" VARCHAR(100),
+      "status" VARCHAR(50) DEFAULT 'new',
+      "priority" VARCHAR(20) DEFAULT 'warm',
+      "assignedAdminId" UUID REFERENCES "Users"("id") ON DELETE SET NULL,
+      "assignedAdminName" VARCHAR(255),
+      "notes" TEXT,
+      "lastContactedAt" TIMESTAMP WITH TIME ZONE,
+      "nextFollowUpDate" TIMESTAMP WITH TIME ZONE,
+      "whatsappOptIn" BOOLEAN DEFAULT false,
+      "emailOptIn" BOOLEAN DEFAULT false,
+      "consentSource" VARCHAR(100),
+      "consentDate" TIMESTAMP WITH TIME ZONE,
+      "convertedStudentId" UUID REFERENCES "Users"("id") ON DELETE SET NULL,
+      "convertedTransactionId" UUID REFERENCES "PaymentTransactions"("id") ON DELETE SET NULL,
+      "convertedAt" TIMESTAMP WITH TIME ZONE,
+      "hasConflict" BOOLEAN DEFAULT false,
+      "conflictNotes" TEXT,
+      "deletedAt" TIMESTAMP WITH TIME ZONE,
+      "createdAt" TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+      "updatedAt" TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+    );`,
+
+    `CREATE INDEX IF NOT EXISTS "idx_crm_leads_norm_email" ON "CrmLeads" ("normalizedEmail");`,
+    `CREATE INDEX IF NOT EXISTS "idx_crm_leads_norm_phone" ON "CrmLeads" ("normalizedPhone");`,
+    `CREATE INDEX IF NOT EXISTS "idx_crm_leads_status" ON "CrmLeads" ("status");`,
+    `CREATE INDEX IF NOT EXISTS "idx_crm_leads_priority" ON "CrmLeads" ("priority");`,
+    `CREATE INDEX IF NOT EXISTS "idx_crm_leads_source" ON "CrmLeads" ("source");`,
+    `CREATE INDEX IF NOT EXISTS "idx_crm_leads_next_followup" ON "CrmLeads" ("nextFollowUpDate");`,
+    `CREATE INDEX IF NOT EXISTS "idx_crm_leads_assigned" ON "CrmLeads" ("assignedAdminId");`,
+    `CREATE INDEX IF NOT EXISTS "idx_crm_leads_deleted" ON "CrmLeads" ("deletedAt");`,
+    `CREATE INDEX IF NOT EXISTS "idx_crm_leads_created" ON "CrmLeads" ("createdAt" DESC);`,
+
+    `CREATE TABLE IF NOT EXISTS "CrmActivities" (
+      "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      "leadId" UUID NOT NULL REFERENCES "CrmLeads"("id") ON DELETE CASCADE,
+      "type" VARCHAR(50) NOT NULL,
+      "title" VARCHAR(255) NOT NULL,
+      "description" TEXT,
+      "performedByAdminId" UUID REFERENCES "Users"("id") ON DELETE SET NULL,
+      "performedByAdminName" VARCHAR(255),
+      "metadata" JSONB,
+      "createdAt" TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+      "updatedAt" TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+    );`,
+    `CREATE INDEX IF NOT EXISTS "idx_crm_act_lead" ON "CrmActivities" ("leadId");`,
+    `CREATE INDEX IF NOT EXISTS "idx_crm_act_created" ON "CrmActivities" ("createdAt" DESC);`,
+
+    `CREATE TABLE IF NOT EXISTS "CrmFollowUps" (
+      "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      "leadId" UUID NOT NULL REFERENCES "CrmLeads"("id") ON DELETE CASCADE,
+      "scheduledAt" TIMESTAMP WITH TIME ZONE NOT NULL,
+      "title" VARCHAR(255) NOT NULL,
+      "notes" TEXT,
+      "status" VARCHAR(20) DEFAULT 'pending',
+      "completedAt" TIMESTAMP WITH TIME ZONE,
+      "completionNotes" TEXT,
+      "assignedAdminId" UUID REFERENCES "Users"("id") ON DELETE SET NULL,
+      "assignedAdminName" VARCHAR(255),
+      "createdByAdminId" UUID REFERENCES "Users"("id") ON DELETE SET NULL,
+      "createdAt" TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+      "updatedAt" TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+    );`,
+    `CREATE INDEX IF NOT EXISTS "idx_crm_fu_lead" ON "CrmFollowUps" ("leadId");`,
+    `CREATE INDEX IF NOT EXISTS "idx_crm_fu_sched" ON "CrmFollowUps" ("scheduledAt");`,
+    `CREATE INDEX IF NOT EXISTS "idx_crm_fu_status_sched" ON "CrmFollowUps" ("status", "scheduledAt");`,
+
+    `CREATE TABLE IF NOT EXISTS "CrmLeadWebinarRegistrations" (
+      "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      "leadId" UUID NOT NULL REFERENCES "CrmLeads"("id") ON DELETE CASCADE,
+      "webinarRegistrationId" UUID NOT NULL REFERENCES "WebinarRegistrations"("id") ON DELETE CASCADE,
+      "webinarEventId" UUID REFERENCES "WebinarEvents"("id") ON DELETE SET NULL,
+      "attended" BOOLEAN DEFAULT false,
+      "registeredAt" TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+      "createdAt" TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+      "updatedAt" TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+    );`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS "idx_lead_webinar_unique" ON "CrmLeadWebinarRegistrations" ("leadId", "webinarRegistrationId");`,
+    `CREATE INDEX IF NOT EXISTS "idx_lead_webinar_reg" ON "CrmLeadWebinarRegistrations" ("webinarRegistrationId");`,
+    `CREATE INDEX IF NOT EXISTS "idx_lead_webinar_lead" ON "CrmLeadWebinarRegistrations" ("leadId");`,
+
+    // ── WHATSAPP CLOUD API SUBSYSTEM (PHASE 1) ──
+    `CREATE SEQUENCE IF NOT EXISTS "whatsapp_receipt_claim_seq" START WITH 1 INCREMENT BY 1;`,
+
+    `CREATE TABLE IF NOT EXISTS "WhatsAppMessageQueue" (
+      "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      "userId" UUID REFERENCES "Users"("id") ON DELETE SET NULL,
+      "leadId" UUID REFERENCES "CrmLeads"("id") ON DELETE SET NULL,
+      "phoneNumber" VARCHAR(20) NOT NULL,
+      "templateName" VARCHAR(100) NOT NULL,
+      "templateLanguage" VARCHAR(10) NOT NULL DEFAULT 'en',
+      "parameters" JSONB NOT NULL DEFAULT '{}',
+      "status" VARCHAR(50) NOT NULL DEFAULT 'PENDING',
+      "wamid" VARCHAR(128) UNIQUE,
+      "legalHold" BOOLEAN NOT NULL DEFAULT FALSE,
+      "retryCount" INTEGER NOT NULL DEFAULT 0,
+      "maxRetries" INTEGER NOT NULL DEFAULT 3,
+      "lastError" TEXT,
+      "lastDispatchAttemptId" UUID,
+      "lastDispatchedAt" TIMESTAMP WITH TIME ZONE,
+      "lastWebhookReceivedAt" TIMESTAMP WITH TIME ZONE,
+      "deliveredAt" TIMESTAMP WITH TIME ZONE,
+      "readAt" TIMESTAMP WITH TIME ZONE,
+      "failedAt" TIMESTAMP WITH TIME ZONE,
+      "lastAdminUserId" UUID REFERENCES "Users"("id") ON DELETE SET NULL,
+      "lastAdminReason" TEXT,
+      "lastAdminActionAt" TIMESTAMP WITH TIME ZONE,
+      "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+      "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+    );`,
+
+    `CREATE INDEX IF NOT EXISTS "idx_whatsapp_queue_status" ON "WhatsAppMessageQueue" ("status");`,
+    `CREATE INDEX IF NOT EXISTS "idx_whatsapp_queue_phone" ON "WhatsAppMessageQueue" ("phoneNumber");`,
+    `CREATE INDEX IF NOT EXISTS "idx_whatsapp_queue_wamid" ON "WhatsAppMessageQueue" ("wamid");`,
+    `CREATE INDEX IF NOT EXISTS "idx_whatsapp_queue_created" ON "WhatsAppMessageQueue" ("createdAt");`,
+
+    `CREATE TABLE IF NOT EXISTS "WhatsAppWamidRegistry" (
+      "wamid" VARCHAR(128) PRIMARY KEY,
+      "operationalQueueId" UUID REFERENCES "WhatsAppMessageQueue"("id") ON DELETE SET NULL,
+      "dispatchAttemptId" UUID,
+      "registeredAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+    );`,
+    `CREATE INDEX IF NOT EXISTS "idx_whatsapp_registry_queue" ON "WhatsAppWamidRegistry" ("operationalQueueId");`,
+
+    `CREATE TABLE IF NOT EXISTS "WhatsAppWebhookReceipts" (
+      "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      "semanticEventId" VARCHAR(128) UNIQUE NOT NULL,
+      "payload" JSONB NOT NULL,
+      "status" VARCHAR(50) NOT NULL DEFAULT 'PENDING',
+      "retryCount" INTEGER NOT NULL DEFAULT 0,
+      "claimToken" BIGINT,
+      "workerId" VARCHAR(100),
+      "claimedAt" TIMESTAMP WITH TIME ZONE,
+      "nextAttemptAt" TIMESTAMP WITH TIME ZONE,
+      "processedAt" TIMESTAMP WITH TIME ZONE,
+      "quarantinedAt" TIMESTAMP WITH TIME ZONE,
+      "lastError" TEXT,
+      "receivedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+      "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+      "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+    );`,
+    `CREATE INDEX IF NOT EXISTS "idx_whatsapp_receipts_claim" ON "WhatsAppWebhookReceipts" ("status", "nextAttemptAt", "claimedAt", "retryCount");`,
+
+    `CREATE TABLE IF NOT EXISTS "WhatsAppSemanticEvents" (
+      "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      "semanticEventId" VARCHAR(128) UNIQUE NOT NULL,
+      "eventType" VARCHAR(50) NOT NULL DEFAULT 'TELEMETRY',
+      "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+    );`,
+
+    `CREATE TABLE IF NOT EXISTS "WhatsAppConsentMaster" (
+      "phoneNumber" VARCHAR(20) PRIMARY KEY,
+      "status" VARCHAR(20) NOT NULL DEFAULT 'OPTED_IN',
+      "lastEventType" VARCHAR(50) NOT NULL,
+      "lastEventTimestamp" TIMESTAMP WITH TIME ZONE NOT NULL,
+      "lastAdminUserId" UUID REFERENCES "Users"("id") ON DELETE SET NULL,
+      "lastAdminReason" TEXT,
+      "lastAdminActionAt" TIMESTAMP WITH TIME ZONE,
+      "lastAdminEventType" VARCHAR(50),
+      "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+    );`,
+
+    `CREATE TABLE IF NOT EXISTS "WhatsAppConsentLedger" (
+      "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      "phoneNumber" VARCHAR(20) NOT NULL,
+      "eventType" VARCHAR(50) NOT NULL,
+      "actorType" VARCHAR(20) NOT NULL,
+      "actorId" VARCHAR(100),
+      "justification" TEXT,
+      "eventTimestamp" TIMESTAMP WITH TIME ZONE NOT NULL,
+      "processingStatus" VARCHAR(50) NOT NULL,
+      "rejectionReason" TEXT,
+      "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+    );`,
+    `CREATE INDEX IF NOT EXISTS "idx_whatsapp_consent_ledger_phone" ON "WhatsAppConsentLedger" ("phoneNumber", "createdAt");`,
+
+    `CREATE TABLE IF NOT EXISTS "WhatsAppConsentEvidence" (
+      "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      "phoneNumber" VARCHAR(20) NOT NULL,
+      "evidenceType" VARCHAR(50) NOT NULL,
+      "documentUri" TEXT NOT NULL,
+      "documentSha256" VARCHAR(64) NOT NULL,
+      "consentScope" VARCHAR(100) NOT NULL DEFAULT 'ACADEMIC_AND_TRANSACTIONAL',
+      "collectedAt" TIMESTAMP WITH TIME ZONE NOT NULL,
+      "verifiedByAdminId" UUID NOT NULL REFERENCES "Users"("id"),
+      "status" VARCHAR(20) NOT NULL DEFAULT 'VALID',
+      "revokedAt" TIMESTAMP WITH TIME ZONE,
+      "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+    );`,
+    `CREATE INDEX IF NOT EXISTS "idx_whatsapp_evidence_phone_status" ON "WhatsAppConsentEvidence" ("id", "phoneNumber", "status");`,
+
+    `CREATE TABLE IF NOT EXISTS "WhatsAppLegalHolds" (
+      "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      "operationalQueueId" UUID NOT NULL REFERENCES "WhatsAppMessageQueue"("id") ON DELETE CASCADE,
+      "holdReason" TEXT NOT NULL,
+      "actorAdminId" UUID NOT NULL REFERENCES "Users"("id"),
+      "status" VARCHAR(20) NOT NULL DEFAULT 'ACTIVE',
+      "releasedAt" TIMESTAMP WITH TIME ZONE,
+      "releaseAdminId" UUID REFERENCES "Users"("id"),
+      "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+      "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+    );`,
+    `CREATE INDEX IF NOT EXISTS "idx_whatsapp_holds_queue_status" ON "WhatsAppLegalHolds" ("operationalQueueId", "status");`,
+
+    `CREATE TABLE IF NOT EXISTS "WhatsAppLegalHoldEvents" (
+      "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      "queueId" UUID NOT NULL,
+      "eventType" VARCHAR(50) NOT NULL,
+      "actorAdminId" UUID NOT NULL REFERENCES "Users"("id"),
+      "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+    );`,
+
+    `CREATE TABLE IF NOT EXISTS "WhatsAppAdminAuditLog" (
+      "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      "queueId" UUID NOT NULL,
+      "action" VARCHAR(100) NOT NULL,
+      "adminUserId" UUID REFERENCES "Users"("id"),
+      "details" JSONB NOT NULL DEFAULT '{}',
+      "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+    );`,
+    `CREATE INDEX IF NOT EXISTS "idx_whatsapp_audit_queue" ON "WhatsAppAdminAuditLog" ("queueId", "createdAt");`,
+
+    // --- CRM ATTRIBUTION EXTENSIONS ---
+    `ALTER TABLE "CrmLeads" ADD COLUMN IF NOT EXISTS "adCampaignId" VARCHAR(255);`,
+    `ALTER TABLE "CrmLeads" ADD COLUMN IF NOT EXISTS "adCampaignName" VARCHAR(255);`,
+    `ALTER TABLE "CrmLeads" ADD COLUMN IF NOT EXISTS "adSetId" VARCHAR(255);`,
+    `ALTER TABLE "CrmLeads" ADD COLUMN IF NOT EXISTS "adId" VARCHAR(255);`,
+    `ALTER TABLE "CrmLeads" ADD COLUMN IF NOT EXISTS "fbLeadgenId" VARCHAR(255);`,
+    `ALTER TABLE "CrmLeads" ADD COLUMN IF NOT EXISTS "googleClickId" VARCHAR(255);`,
+    `ALTER TABLE "CrmLeads" ADD COLUMN IF NOT EXISTS "utmMedium" VARCHAR(255);`,
+    `ALTER TABLE "CrmLeads" ADD COLUMN IF NOT EXISTS "utmTerm" VARCHAR(255);`,
+    `ALTER TABLE "CrmLeads" ADD COLUMN IF NOT EXISTS "utmContent" VARCHAR(255);`,
+    `CREATE INDEX IF NOT EXISTS "idx_crm_leads_campaign" ON "CrmLeads" ("adCampaignId");`,
+    `CREATE INDEX IF NOT EXISTS "idx_crm_leads_fblead" ON "CrmLeads" ("fbLeadgenId");`,
+    `CREATE INDEX IF NOT EXISTS "idx_crm_leads_gclid" ON "CrmLeads" ("googleClickId");`,
+
+    // --- SOCIAL ACCOUNT CONNECTIONS (FB & INSTAGRAM) ---
+    `CREATE TABLE IF NOT EXISTS "SocialAccountConnections" (
+      "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      "platform" VARCHAR(50) NOT NULL,
+      "accountId" VARCHAR(255) NOT NULL,
+      "accountName" VARCHAR(255) NOT NULL,
+      "pageAccessTokenEncrypted" TEXT,
+      "tokenExpiresAt" TIMESTAMP WITH TIME ZONE,
+      "status" VARCHAR(50) NOT NULL DEFAULT 'ACTIVE',
+      "permissions" JSONB DEFAULT '[]'::jsonb,
+      "metadata" JSONB DEFAULT '{}'::jsonb,
+      "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+      "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+    );`,
+    `CREATE INDEX IF NOT EXISTS "idx_social_connections_platform" ON "SocialAccountConnections" ("platform", "status");`,
+
+    // --- AUTOMATION WORKFLOW ENGINE TABLES ---
+    `CREATE TABLE IF NOT EXISTS "AutomationWorkflows" (
+      "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      "name" VARCHAR(255) NOT NULL,
+      "triggerType" VARCHAR(100) NOT NULL,
+      "conditions" JSONB DEFAULT '[]'::jsonb,
+      "actions" JSONB DEFAULT '[]'::jsonb,
+      "isActive" BOOLEAN DEFAULT true,
+      "executionCount" INTEGER DEFAULT 0,
+      "lastExecutedAt" TIMESTAMP WITH TIME ZONE,
+      "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+      "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+    );`,
+    `CREATE INDEX IF NOT EXISTS "idx_auto_workflows_trigger" ON "AutomationWorkflows" ("triggerType", "isActive");`,
+
+    `CREATE TABLE IF NOT EXISTS "WorkflowExecutionLogs" (
+      "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      "workflowId" UUID NOT NULL REFERENCES "AutomationWorkflows"("id") ON DELETE CASCADE,
+      "triggerEntityId" VARCHAR(255),
+      "status" VARCHAR(50) NOT NULL,
+      "executionLog" JSONB DEFAULT '{}'::jsonb,
+      "errorMessage" TEXT,
+      "executedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+      "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+      "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+    );`,
+    `ALTER TABLE "WorkflowExecutionLogs" ADD COLUMN IF NOT EXISTS "createdAt" TIMESTAMP WITH TIME ZONE DEFAULT NOW();`,
+    `ALTER TABLE "WorkflowExecutionLogs" ADD COLUMN IF NOT EXISTS "updatedAt" TIMESTAMP WITH TIME ZONE DEFAULT NOW();`,
+    `CREATE INDEX IF NOT EXISTS "idx_wf_exec_logs_workflow" ON "WorkflowExecutionLogs" ("workflowId", "executedAt" DESC);`,
+    `CREATE INDEX IF NOT EXISTS "idx_wf_exec_logs_created" ON "WorkflowExecutionLogs" ("createdAt" DESC);`,
+
+    // --- INTEGRATION USAGE & COST MONITORING LEDGER ---
+    `CREATE TABLE IF NOT EXISTS "IntegrationUsageLogs" (
+      "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      "serviceName" VARCHAR(100) NOT NULL,
+      "metricType" VARCHAR(100) NOT NULL,
+      "units" NUMERIC DEFAULT 0,
+      "estimatedCostInr" NUMERIC DEFAULT 0,
+      "periodDate" DATE NOT NULL DEFAULT CURRENT_DATE,
+      "details" JSONB DEFAULT '{}'::jsonb,
+      "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW(),
+      "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+    );`,
+    `CREATE INDEX IF NOT EXISTS "idx_integration_usage_date" ON "IntegrationUsageLogs" ("serviceName", "periodDate");`,
   ];
 
   try {
@@ -406,9 +713,55 @@ export const runAutoMigrations = async (sequelize: Sequelize) => {
         `);
         console.log('📊 Default Meta Marketing Tracking configuration initialized (disabled by default)');
       }
+
+      // Automatically sync META_PIXEL_ID from environment if present
+      const envPixelId = process.env.META_PIXEL_ID?.trim();
+      if (envPixelId && envPixelId.length > 0) {
+        await sequelize.query(`
+          UPDATE "marketing_tracking_settings"
+          SET "pixelId" = :pixelId, "enabled" = true, "updatedAt" = NOW()
+          WHERE "platform" = 'META';
+        `, { replacements: { pixelId: envPixelId } });
+        console.log(`📊 Meta Pixel ID synced from environment: ${envPixelId} (Tracking Active)`);
+      }
+
+      // Check / Seed Google Analytics configuration
+      const [existingGA] = await sequelize.query(`
+        SELECT id FROM "marketing_tracking_settings" WHERE "platform" = 'GOOGLE_ANALYTICS' LIMIT 1;
+      `);
+      if (!existingGA || (Array.isArray(existingGA) && existingGA.length === 0)) {
+        await sequelize.query(`
+          INSERT INTO "marketing_tracking_settings" (
+            "id", "platform", "pixelId", "enabled", "trackPageView", "trackViewContent",
+            "trackLead", "trackRegistration", "trackContact", "trackBooking", "trackCheckout", "trackPurchase",
+            "customData", "createdAt", "updatedAt"
+          ) VALUES (
+            'ga-default-tracking-id', 'GOOGLE_ANALYTICS', '', false, true, true,
+            true, true, true, true, true, true,
+            '{}', NOW(), NOW()
+          );
+        `);
+        console.log('📊 Default Google Analytics Tracking configuration initialized');
+      }
+
+      // Automatically sync GOOGLE_ANALYTICS_ID from environment if present
+      const envGaId = (process.env.GOOGLE_ANALYTICS_ID || process.env.GA_MEASUREMENT_ID || process.env.NEXT_PUBLIC_GA_ID)?.trim();
+      if (envGaId && envGaId.length > 0) {
+        await sequelize.query(`
+          UPDATE "marketing_tracking_settings"
+          SET "pixelId" = :pixelId, "enabled" = true, "updatedAt" = NOW()
+          WHERE "platform" = 'GOOGLE_ANALYTICS';
+        `, { replacements: { pixelId: envGaId } });
+        console.log(`📊 Google Analytics ID synced from environment: ${envGaId} (Tracking Active)`);
+      }
     } catch (_) {}
 
     console.log('✅ Auto-migrations and seeders completed successfully.');
+
+    // Safe, non-destructive UserCourses unique index migration with duplicate detection
+    await migrateUserCourseUniqueConstraint(sequelize).catch((e) =>
+      console.warn('⚠️ [UserCourses Unique Index Note]:', e?.message)
+    );
 
     // Asynchronously check and migrate any remaining Base64 media to Cloudinary in the background
     autoMigrateBase64Media(sequelize).catch((e) =>
@@ -416,6 +769,74 @@ export const runAutoMigrations = async (sequelize: Sequelize) => {
     );
   } catch (err: any) {
     console.warn('⚠️ Auto-migration note:', err?.message);
+  }
+};
+
+export interface UserCourseMigrationResult {
+  success: boolean;
+  duplicateCount: number;
+  duplicatePairs?: Array<{ userId: string; courseId: string; count: number }>;
+  indexCreated: boolean;
+  message: string;
+}
+
+/**
+ * Safely inspects UserCourses table for duplicates and creates a composite unique index on (userId, courseId).
+ * Safety guarantees:
+ * 1. Strictly detects existing duplicates and reports non-sensitive pair counts without modifying/deleting records.
+ * 2. Defers index creation if duplicates exist rather than failing destructively.
+ * 3. Idempotently creates unique index when no duplicates exist.
+ */
+export const migrateUserCourseUniqueConstraint = async (sequelize: Sequelize): Promise<UserCourseMigrationResult> => {
+  try {
+    // 1. Inspect for existing duplicates before applying unique index
+    const [duplicates]: any = await sequelize.query(`
+      SELECT "userId", "courseId", COUNT(*) as count
+      FROM "UserCourses"
+      GROUP BY "userId", "courseId"
+      HAVING COUNT(*) > 1;
+    `);
+
+    if (Array.isArray(duplicates) && duplicates.length > 0) {
+      const summary = duplicates.map((d: any) => ({
+        userId: d.userId,
+        courseId: d.courseId,
+        count: parseInt(d.count, 10),
+      }));
+      console.warn(
+        `[AutoMigrate WARNING] Detected ${duplicates.length} duplicate (userId, courseId) pairs in UserCourses! ` +
+        `Unique index creation safely deferred to prevent data loss or service disruption.`
+      );
+      return {
+        success: false,
+        duplicateCount: duplicates.length,
+        duplicatePairs: summary,
+        indexCreated: false,
+        message: `Found ${duplicates.length} duplicate pairs. Index creation deferred.`,
+      };
+    }
+
+    // 2. Safe and idempotent index creation
+    await sequelize.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS "idx_user_courses_user_course_unique"
+      ON "UserCourses" ("userId", "courseId");
+    `);
+
+    console.log('✅ Unique index "idx_user_courses_user_course_unique" verified on UserCourses(userId, courseId).');
+    return {
+      success: true,
+      duplicateCount: 0,
+      indexCreated: true,
+      message: 'Unique constraint index successfully verified.',
+    };
+  } catch (err: any) {
+    console.warn('[AutoMigrate UserCourses Index Note]:', err?.message);
+    return {
+      success: false,
+      duplicateCount: 0,
+      indexCreated: false,
+      message: err?.message || 'Error executing migration query',
+    };
   }
 };
 
