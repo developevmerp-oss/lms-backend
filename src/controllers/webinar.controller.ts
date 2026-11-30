@@ -151,6 +151,11 @@ export const registerLead = async (req: Request, res: Response): Promise<void> =
 
     const whatsappUrl = activeEvent?.whatsappGroupUrl || DEFAULT_WHATSAPP_URL;
     const zoomUrl = activeEvent?.zoomJoinUrl || 'Emailed directly to your registered address';
+    const cleanPhone = (registration.phone || phone || '').trim();
+
+    // One email: successfully registered + webinar join link + login button.
+    // Fire-and-forget so a slow or failing mail service never delays or breaks the registration.
+    sendSeatEmails({ registration, activeEvent }).catch(() => {});
 
     // Automated WhatsApp Lead & Masterclass Seat Confirmation
     try {
