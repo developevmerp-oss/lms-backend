@@ -394,7 +394,7 @@ export const getSocialInsights = async (req: AuthRequest, res: Response): Promis
 export const getSocialFeed = async (req: AuthRequest, res: Response): Promise<any> => {
   try {
     const { connectionId, limit } = req.query;
-    const parsedLimit = Math.min(Math.max(parseInt(String(limit || '12'), 10) || 12, 1), 25);
+    const parsedLimit = Math.min(Math.max(parseInt(String(limit || '24'), 10) || 24, 1), 50);
     const { pageAccessToken, accountId, igUserId } = await resolveSocialCredentials(
       connectionId ? String(connectionId) : undefined
     );
