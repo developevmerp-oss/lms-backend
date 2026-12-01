@@ -9,6 +9,7 @@ import {
   publishInstagramPost,
   fetchSocialInsights,
   testMetaToken,
+  resolveInstagramBusinessAccountId,
 } from '../services/metaSocial.service';
 import { encryptSecret, decryptSecret, isEncrypted } from '../utils/crypto.util';
 import { verifyMetaWebhookSignature } from '../utils/whatsAppCanonical.util';
@@ -268,6 +269,37 @@ export const getManagedPages = async (_req: AuthRequest, res: Response): Promise
   }
 };
 
+async function resolveSocialCredentials(connectionId?: string): Promise<{
+  pageAccessToken: string;
+  accountId: string;
+  igUserId: string;
+}> {
+  let pageAccessToken = '';
+  let accountId = '';
+  let igUserId = '';
+
+  if (connectionId) {
+    const conn = await db.SocialAccountConnection.findByPk(String(connectionId));
+    if (conn) {
+      accountId = conn.accountId;
+      pageAccessToken = resolveDecryptedToken(conn.pageAccessTokenEncrypted);
+      igUserId = conn.metadata?.instagram_business_account?.id || '';
+    }
+  }
+
+  // Fallback to environment tokens when no explicit DB connection is used
+  if (!pageAccessToken) {
+    pageAccessToken = process.env.META_PAGE_ACCESS_TOKEN || process.env.META_SYSTEM_USER_TOKEN || '';
+    accountId = process.env.META_PAGE_ID || '';
+  }
+
+  if (!igUserId && accountId && pageAccessToken) {
+    igUserId = await resolveInstagramBusinessAccountId(accountId, pageAccessToken);
+  }
+
+  return { pageAccessToken, accountId, igUserId };
+}
+
 /**
  * POST /api/meta-social/publish-post
  * Publishes content to Facebook Page and/or Instagram Business
@@ -280,25 +312,7 @@ export const publishSocialPost = async (req: AuthRequest, res: Response): Promis
       return res.status(400).json({ success: false, message: 'Message and targetPlatform are required.' });
     }
 
-    // Resolve connection
-    let pageAccessToken = '';
-    let accountId = '';
-    let igUserId = '';
-
-    if (connectionId) {
-      const conn = await db.SocialAccountConnection.findByPk(connectionId);
-      if (conn) {
-        accountId = conn.accountId;
-        pageAccessToken = resolveDecryptedToken(conn.pageAccessTokenEncrypted);
-        igUserId = conn.metadata?.instagram_business_account?.id || '';
-      }
-    }
-
-    // Fallback to environment tokens
-    if (!pageAccessToken) {
-      pageAccessToken = process.env.META_PAGE_ACCESS_TOKEN || process.env.META_SYSTEM_USER_TOKEN || '';
-      accountId = process.env.META_PAGE_ID || '';
-    }
+    const { pageAccessToken, accountId, igUserId } = await resolveSocialCredentials(connectionId);
 
     if (!pageAccessToken || !accountId) {
       return res.status(400).json({
@@ -316,11 +330,17 @@ export const publishSocialPost = async (req: AuthRequest, res: Response): Promis
       }
       return res.status(200).json({ success: true, message: 'Published to Facebook Page successfully!', postId: result.postId });
     } else if (targetPlatform === 'INSTAGRAM_BUSINESS') {
-      const targetIg = igUserId || accountId;
       if (!imageUrl) {
         return res.status(400).json({ success: false, message: 'Instagram posts require an image URL.' });
       }
-      const result = await publishInstagramPost(targetIg, pageAccessToken, { caption: message, imageUrl });
+      if (!igUserId) {
+        return res.status(400).json({
+          success: false,
+          message:
+            'No Instagram Business Account is linked to this Facebook Page. Link your Instagram Business profile or set META_INSTAGRAM_BUSINESS_ACCOUNT_ID.',
+        });
+      }
+      const result = await publishInstagramPost(igUserId, pageAccessToken, { caption: message, imageUrl });
       if (!result.success) {
         return res.status(502).json(result);
       }
@@ -340,23 +360,9 @@ export const publishSocialPost = async (req: AuthRequest, res: Response): Promis
 export const getSocialInsights = async (req: AuthRequest, res: Response): Promise<any> => {
   try {
     const { connectionId } = req.query;
-    let pageAccessToken = '';
-    let accountId = '';
-    let igUserId = '';
-
-    if (connectionId) {
-      const conn = await db.SocialAccountConnection.findByPk(String(connectionId));
-      if (conn) {
-        accountId = conn.accountId;
-        pageAccessToken = resolveDecryptedToken(conn.pageAccessTokenEncrypted);
-        igUserId = conn.metadata?.instagram_business_account?.id || '';
-      }
-    }
-
-    if (!pageAccessToken) {
-      pageAccessToken = process.env.META_PAGE_ACCESS_TOKEN || process.env.META_SYSTEM_USER_TOKEN || '';
-      accountId = process.env.META_PAGE_ID || '';
-    }
+    const { pageAccessToken, accountId, igUserId } = await resolveSocialCredentials(
+      connectionId ? String(connectionId) : undefined
+    );
 
     if (!pageAccessToken || !accountId) {
       return res.status(200).json({
