@@ -335,6 +335,106 @@ export async function publishInstagramPost(
   }
 }
 
+export interface SocialFeedPost {
+  id: string;
+  platform: 'facebook' | 'instagram';
+  message: string;
+  imageUrl: string | null;
+  permalink: string | null;
+  createdAt: string;
+  likesCount: number;
+  commentsCount: number;
+  sharesCount: number;
+  mediaType: string;
+}
+
+/**
+ * Fetch recent published posts from Facebook Page and Instagram Business Account
+ */
+export async function fetchSocialPostsFeed(
+  pageId: string,
+  pageAccessToken: string,
+  igUserId?: string,
+  limit = 12
+): Promise<{
+  posts: SocialFeedPost[];
+  facebookCount: number;
+  instagramCount: number;
+  errors: { facebook?: string; instagram?: string };
+}> {
+  const posts: SocialFeedPost[] = [];
+  const errors: { facebook?: string; instagram?: string } = {};
+  let facebookCount = 0;
+  let instagramCount = 0;
+
+  const [fbResult, igResult] = await Promise.all([
+    pageId && pageAccessToken
+      ? fetch(
+          `${getGraphApiBaseUrl()}/${pageId}/posts?fields=id,message,story,created_time,full_picture,permalink_url,shares,reactions.summary(true),comments.summary(true)&limit=${limit}&access_token=${encodeURIComponent(pageAccessToken)}`,
+          { signal: AbortSignal.timeout(10000) }
+        )
+          .then(async (res) => ({ ok: res.ok, body: await res.json() }))
+          .catch((err) => ({ ok: false, body: { error: { message: err?.message } } }))
+      : Promise.resolve(null),
+    igUserId && pageAccessToken
+      ? fetch(
+          `${getInstagramApiBaseUrl()}/${igUserId}/media?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count&limit=${limit}&access_token=${encodeURIComponent(pageAccessToken)}`,
+          { signal: AbortSignal.timeout(10000) }
+        )
+          .then(async (res) => ({ ok: res.ok, body: await res.json() }))
+          .catch((err) => ({ ok: false, body: { error: { message: err?.message } } }))
+      : Promise.resolve(null),
+  ]);
+
+  if (fbResult) {
+    if (fbResult.ok && Array.isArray(fbResult.body?.data)) {
+      for (const p of fbResult.body.data) {
+        facebookCount++;
+        posts.push({
+          id: p.id,
+          platform: 'facebook',
+          message: p.message || p.story || '(Shared post)',
+          imageUrl: p.full_picture || null,
+          permalink: p.permalink_url || null,
+          createdAt: p.created_time || new Date().toISOString(),
+          likesCount: p.reactions?.summary?.total_count || 0,
+          commentsCount: p.comments?.summary?.total_count || 0,
+          sharesCount: p.shares?.count || 0,
+          mediaType: p.full_picture ? 'PHOTO' : 'TEXT',
+        });
+      }
+    } else if (fbResult.body?.error?.message) {
+      errors.facebook = fbResult.body.error.message;
+    }
+  }
+
+  if (igResult) {
+    if (igResult.ok && Array.isArray(igResult.body?.data)) {
+      for (const m of igResult.body.data) {
+        instagramCount++;
+        posts.push({
+          id: m.id,
+          platform: 'instagram',
+          message: m.caption || '(Instagram media)',
+          imageUrl: m.thumbnail_url || m.media_url || null,
+          permalink: m.permalink || null,
+          createdAt: m.timestamp || new Date().toISOString(),
+          likesCount: m.like_count || 0,
+          commentsCount: m.comments_count || 0,
+          sharesCount: 0,
+          mediaType: m.media_type || 'IMAGE',
+        });
+      }
+    } else if (igResult.body?.error?.message) {
+      errors.instagram = igResult.body.error.message;
+    }
+  }
+
+  posts.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+  return { posts, facebookCount, instagramCount, errors };
+}
+
 /**
  * Fetch Facebook Page and Instagram engagement metrics and insights
  */
@@ -346,7 +446,7 @@ export async function fetchSocialInsights(
   const result: any = { page: null, instagram: null };
 
   try {
-    const pageUrl = `${getGraphApiBaseUrl()}/${pageId}?fields=id,name,fan_count,followers_count&access_token=${encodeURIComponent(pageAccessToken)}`;
+    const pageUrl = `${getGraphApiBaseUrl()}/${pageId}?fields=id,name,fan_count,followers_count,picture{url}&access_token=${encodeURIComponent(pageAccessToken)}`;
     const pageRes = await fetch(pageUrl, { signal: AbortSignal.timeout(8000) });
     if (pageRes.ok) {
       const pageData: any = await pageRes.json();
@@ -362,7 +462,7 @@ export async function fetchSocialInsights(
 
   if (igUserId) {
     try {
-      const igUrl = `${getInstagramApiBaseUrl()}/${igUserId}?fields=id,username,name,followers_count,follows_count,media_count,profile_picture_url&access_token=${encodeURIComponent(pageAccessToken)}`;
+      const igUrl = `${getInstagramApiBaseUrl()}/${igUserId}?fields=id,username,name,followers_count,follows_count,media_count,profile_picture_url,biography&access_token=${encodeURIComponent(pageAccessToken)}`;
       const igRes = await fetch(igUrl, { signal: AbortSignal.timeout(8000) });
       if (igRes.ok) {
         const igData: any = await igRes.json();

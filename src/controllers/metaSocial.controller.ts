@@ -8,6 +8,7 @@ import {
   publishFacebookPost,
   publishInstagramPost,
   fetchSocialInsights,
+  fetchSocialPostsFeed,
   testMetaToken,
   resolveInstagramBusinessAccountId,
 } from '../services/metaSocial.service';
@@ -374,6 +375,33 @@ export const getSocialInsights = async (req: AuthRequest, res: Response): Promis
 
     const insights = await fetchSocialInsights(accountId, pageAccessToken, igUserId);
     return res.status(200).json({ success: true, isConfigured: true, data: insights });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * GET /api/meta-social/posts
+ * Fetches recent Facebook Page posts and Instagram Business media with engagement counts
+ */
+export const getSocialFeed = async (req: AuthRequest, res: Response): Promise<any> => {
+  try {
+    const { connectionId, limit } = req.query;
+    const parsedLimit = Math.min(Math.max(parseInt(String(limit || '12'), 10) || 12, 1), 25);
+    const { pageAccessToken, accountId, igUserId } = await resolveSocialCredentials(
+      connectionId ? String(connectionId) : undefined
+    );
+
+    if (!pageAccessToken || !accountId) {
+      return res.status(200).json({
+        success: true,
+        isConfigured: false,
+        data: { posts: [], facebookCount: 0, instagramCount: 0, errors: {} },
+      });
+    }
+
+    const feed = await fetchSocialPostsFeed(accountId, pageAccessToken, igUserId, parsedLimit);
+    return res.status(200).json({ success: true, isConfigured: true, data: feed });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
   }
