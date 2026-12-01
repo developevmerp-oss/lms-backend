@@ -153,6 +153,32 @@ export async function ingestMetaLead(leadData: MetaLeadPayload, pageId?: string)
 }
 
 /**
+ * Resolve the linked Instagram Business Account ID from environment or a Facebook Page ID
+ */
+export async function resolveInstagramBusinessAccountId(
+  pageId: string,
+  pageAccessToken: string
+): Promise<string> {
+  const envIgId = (
+    process.env.META_INSTAGRAM_BUSINESS_ACCOUNT_ID ||
+    process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID ||
+    ''
+  ).trim();
+  if (envIgId) return envIgId;
+  if (!pageId || !pageAccessToken) return '';
+
+  try {
+    const url = `${getGraphApiBaseUrl()}/${pageId}?fields=instagram_business_account{id}&access_token=${encodeURIComponent(pageAccessToken)}`;
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return '';
+    const data: any = await res.json();
+    return data?.instagram_business_account?.id || '';
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Fetch Facebook Pages and linked Instagram Business accounts managed by the connected token
  */
 export async function fetchConnectedPages(userOrSystemToken: string): Promise<any[]> {
