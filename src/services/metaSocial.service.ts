@@ -349,7 +349,12 @@ export async function fetchSocialInsights(
     const pageUrl = `${getGraphApiBaseUrl()}/${pageId}?fields=id,name,fan_count,followers_count&access_token=${encodeURIComponent(pageAccessToken)}`;
     const pageRes = await fetch(pageUrl, { signal: AbortSignal.timeout(8000) });
     if (pageRes.ok) {
-      result.page = await pageRes.json();
+      const pageData: any = await pageRes.json();
+      result.page = {
+        ...pageData,
+        followers: pageData.followers_count ?? pageData.followers,
+        fans: pageData.fan_count ?? pageData.fans,
+      };
     }
   } catch (e: any) {
     console.warn('[MetaSocialService] Page insights error:', e?.message);
@@ -360,7 +365,12 @@ export async function fetchSocialInsights(
       const igUrl = `${getInstagramApiBaseUrl()}/${igUserId}?fields=id,username,name,followers_count,follows_count,media_count,profile_picture_url&access_token=${encodeURIComponent(pageAccessToken)}`;
       const igRes = await fetch(igUrl, { signal: AbortSignal.timeout(8000) });
       if (igRes.ok) {
-        result.instagram = await igRes.json();
+        const igData: any = await igRes.json();
+        result.instagram = {
+          ...igData,
+          followers: igData.followers_count ?? igData.followers,
+          mediaCount: igData.media_count ?? igData.mediaCount,
+        };
       }
     } catch (e: any) {
       console.warn('[MetaSocialService] Instagram insights error:', e?.message);
