@@ -369,7 +369,7 @@ export async function fetchSocialPostsFeed(
   pageId: string,
   pageAccessToken: string,
   igUserId?: string,
-  limit = 12
+  limit = 24
 ): Promise<{
   posts: SocialFeedPost[];
   facebookCount: number;
