@@ -9,6 +9,7 @@ import {
   getManagedPages,
   publishSocialPost,
   getSocialInsights,
+  getSocialFeed,
   testConnection,
   getConnectionPreflight,
 } from '../controllers/metaSocial.controller';
@@ -33,8 +34,9 @@ router.get('/pages', authenticate, requireAdmin, getManagedPages);
 // Social Media Publishing (Facebook Page / Instagram Business)
 router.post('/publish-post', authenticate, requireAdmin, publishSocialPost);
 
-// Social Engagement Insights
+// Social Engagement Insights & Live Posts Feed
 router.get('/insights', authenticate, requireAdmin, getSocialInsights);
+router.get('/posts', authenticate, requireAdmin, getSocialFeed);
 
 // Token Health & Debugging
 router.post('/test-connection', authenticate, requireAdmin, testConnection);
