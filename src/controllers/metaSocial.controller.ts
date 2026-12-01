@@ -345,7 +345,14 @@ export const publishSocialPost = async (req: AuthRequest, res: Response): Promis
       if (!result.success) {
         return res.status(502).json(result);
       }
-      return res.status(200).json({ success: true, message: 'Published to Instagram Business successfully!', postId: result.postId });
+      const handle = result.username ? ` (@${result.username})` : '';
+      return res.status(200).json({
+        success: true,
+        message: `Published to Instagram Business${handle} successfully!${result.permalink ? ` View: ${result.permalink}` : ''}`,
+        postId: result.postId,
+        permalink: result.permalink,
+        username: result.username,
+      });
     }
 
     return res.status(400).json({ success: false, message: 'Unsupported target platform.' });

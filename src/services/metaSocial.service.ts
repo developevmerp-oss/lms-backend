@@ -250,7 +250,7 @@ export async function publishInstagramPost(
   igUserId: string,
   accessToken: string,
   content: { caption: string; imageUrl: string }
-): Promise<{ success: boolean; postId?: string; error?: string }> {
+): Promise<{ success: boolean; postId?: string; permalink?: string; username?: string; error?: string }> {
   try {
     // Validate public HTTP/HTTPS URL
     if (
@@ -286,7 +286,7 @@ export async function publishInstagramPost(
     // Step 2: Poll container status to verify it has finished processing
     let isReady = false;
     let attempts = 0;
-    const maxAttempts = 6;
+    const maxAttempts = 10;
 
     while (!isReady && attempts < maxAttempts) {
       attempts++;
@@ -329,7 +329,21 @@ export async function publishInstagramPost(
       return { success: false, error: publishData.error?.message || 'Failed to publish Instagram media' };
     }
 
-    return { success: true, postId: publishData.id };
+    let permalink: string | undefined;
+    let username: string | undefined;
+    try {
+      const infoRes = await fetch(
+        `${getInstagramApiBaseUrl()}/${publishData.id}?fields=permalink,username&access_token=${encodeURIComponent(accessToken)}`,
+        { signal: AbortSignal.timeout(5000) }
+      );
+      if (infoRes.ok) {
+        const info: any = await infoRes.json();
+        permalink = info?.permalink;
+        username = info?.username;
+      }
+    } catch (_) {}
+
+    return { success: true, postId: publishData.id, permalink, username };
   } catch (err: any) {
     return { success: false, error: err?.message || 'Network error publishing to Instagram' };
   }
@@ -367,15 +381,34 @@ export async function fetchSocialPostsFeed(
   let facebookCount = 0;
   let instagramCount = 0;
 
-  const [fbResult, igResult] = await Promise.all([
-    pageId && pageAccessToken
-      ? fetch(
-          `${getGraphApiBaseUrl()}/${pageId}/posts?fields=id,message,story,created_time,full_picture,permalink_url,shares,reactions.summary(true),comments.summary(true)&limit=${limit}&access_token=${encodeURIComponent(pageAccessToken)}`,
+  const fbFields = 'id,message,story,created_time,full_picture,permalink_url,shares,reactions.summary(true),comments.summary(true)';
+  const fetchFbPosts = async () => {
+    if (!pageId || !pageAccessToken) return null;
+    for (const edge of ['published_posts', 'posts']) {
+      try {
+        const res = await fetch(
+          `${getGraphApiBaseUrl()}/${pageId}/${edge}?fields=${fbFields}&limit=${limit}&access_token=${encodeURIComponent(pageAccessToken)}`,
           { signal: AbortSignal.timeout(10000) }
-        )
-          .then(async (res) => ({ ok: res.ok, body: await res.json() }))
-          .catch((err) => ({ ok: false, body: { error: { message: err?.message } } }))
-      : Promise.resolve(null),
+        );
+        const body = await res.json();
+        if (res.ok && Array.isArray(body?.data)) {
+          return { ok: true, body };
+        }
+        // If published_posts fails with permission error, still return last error after trying fallback
+        if (edge === 'posts') {
+          return { ok: false, body };
+        }
+      } catch (err: any) {
+        if (edge === 'posts') {
+          return { ok: false, body: { error: { message: err?.message } } };
+        }
+      }
+    }
+    return null;
+  };
+
+  const [fbResult, igResult] = await Promise.all([
+    fetchFbPosts(),
     igUserId && pageAccessToken
       ? fetch(
           `${getInstagramApiBaseUrl()}/${igUserId}/media?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count&limit=${limit}&access_token=${encodeURIComponent(pageAccessToken)}`,
