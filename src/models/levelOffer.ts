@@ -11,11 +11,12 @@ export interface LevelOfferAttributes {
   endDate?: Date | string | null;
   isActive: boolean;
   bannerText?: string;
+  imageUrl?: string | null;
   createdAt?: Date;
   updatedAt?: Date;
 }
 
-export interface LevelOfferCreationAttributes extends Optional<LevelOfferAttributes, 'id' | 'startDate' | 'endDate' | 'bannerText' | 'isActive'> {}
+export interface LevelOfferCreationAttributes extends Optional<LevelOfferAttributes, 'id' | 'startDate' | 'endDate' | 'bannerText' | 'imageUrl' | 'isActive'> {}
 
 class LevelOffer extends Model<LevelOfferAttributes, LevelOfferCreationAttributes> implements LevelOfferAttributes {
   public id!: string;
@@ -27,6 +28,7 @@ class LevelOffer extends Model<LevelOfferAttributes, LevelOfferCreationAttribute
   public endDate?: Date | null;
   public isActive!: boolean;
   public bannerText?: string;
+  public imageUrl?: string | null;
   public readonly createdAt!: Date;
   public readonly updatedAt!: Date;
 }
@@ -73,6 +75,10 @@ LevelOffer.init(
     },
     bannerText: {
       type: DataTypes.STRING,
+      allowNull: true,
+    },
+    imageUrl: {
+      type: DataTypes.TEXT,
       allowNull: true,
     },
   },

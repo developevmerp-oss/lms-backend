@@ -56,20 +56,27 @@ export const getMyCertificates = async (req: AuthRequest, res: Response): Promis
 // Award a certificate (Admin)
 export const awardCertificate = async (req: Request, res: Response): Promise<any> => {
   try {
-    const { studentId, courseId, pdfUrl, certificateUrl, title } = req.body;
+    const { studentId, courseId, levelCode, pdfUrl, certificateUrl, title } = req.body;
     
-    if (!studentId || !courseId) {
-      return res.status(400).json({ message: 'studentId and courseId are required' });
+    if (!studentId || (!courseId && !levelCode && !title)) {
+      return res.status(400).json({ message: 'studentId and either courseId or levelCode are required' });
     }
 
-    const course = await Course.findByPk(courseId);
-    const certTitle = title || (course ? `${course.title} Completion Certificate` : 'Course Completion Certificate');
+    const course = courseId ? await Course.findByPk(courseId) : null;
+    const certTitle =
+      title ||
+      (course
+        ? `${course.title} Completion Certificate`
+        : levelCode
+          ? `${levelCode} Membership Completion Certificate`
+          : 'Course Completion Certificate');
     const finalUrl = pdfUrl || certificateUrl || 'https://res.cloudinary.com/dummy/certificates/default.pdf';
 
     // Create the certificate with required title and certificateUrl
     const certificate = await Certificate.create({
       studentId,
-      courseId,
+      courseId: courseId || null,
+      levelCode: levelCode || null,
       title: certTitle,
       certificateUrl: finalUrl,
     });

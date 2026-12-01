@@ -111,15 +111,27 @@ export const updateStudent = async (req: AuthRequest, res: Response): Promise<an
     const { studentId } = req.params;
     const { name, points, xpPoints, streak, membershipLevel, rank, city, membershipExpiresAt } = req.body;
     const student = await User.findByPk(studentId);
+    if (!student) return res.status(404).json({ message: 'Student not found' });
+
+    const allLevelTiers = await LevelTier.findAll({
+      order: [['order', 'ASC'], ['minPoints', 'ASC']],
+    }).catch(() => [] as any[]);
+
     let updatedRank = rank !== undefined ? rank : student.rank;
     if (membershipLevel !== undefined && rank === undefined) {
-      const upper = (membershipLevel || '').toUpperCase();
+      const upper = (membershipLevel || '').toUpperCase().trim();
+      const matchedTier = allLevelTiers.find(
+        (t: any) => String(t.code || '').toUpperCase().trim() === upper
+      );
       if (upper === 'GENERAL') updatedRank = 'General Member';
+      else if (matchedTier?.name) updatedRank = matchedTier.name;
       else if (upper === 'L0') updatedRank = 'Fast Start';
       else if (upper === 'L1') updatedRank = 'Silver Member';
       else if (upper === 'L2') updatedRank = 'Gold Member';
       else if (upper === 'L3') updatedRank = 'Diamond Club';
       else if (upper === 'L3+') updatedRank = 'Masters Club';
+      else if (upper === 'L4') updatedRank = 'Platinum Membership';
+      else if (upper) updatedRank = `${upper} Member`;
     }
 
     // Keep points and xpPoints synchronized if either one is updated
@@ -149,31 +161,43 @@ export const updateStudent = async (req: AuthRequest, res: Response): Promise<an
 
     // Auto-enroll student into tier courses if membership level was upgraded
     if (membershipLevel) {
-      const upper = (membershipLevel || '').toUpperCase();
-      const tierHierarchy: Record<string, string[]> = {
-        L0: ['L0'],
-        L1: ['L0', 'L1'],
-        L2: ['L0', 'L1', 'L2'],
-        L3: ['L0', 'L1', 'L2', 'L3'],
-        'L3+': ['L0', 'L1', 'L2', 'L3', 'L3+'],
-      };
-      const code = upper.includes('L3+') ? 'L3+' : upper.includes('L3') ? 'L3' : upper.includes('L2') ? 'L2' : upper.includes('L1') ? 'L1' : upper.includes('L0') ? 'L0' : null;
-      if (code && tierHierarchy[code]) {
-        try {
-          const tierCourses = await Course.findAll({
-            where: { levelCode: { [Op.in]: tierHierarchy[code] } },
-            attributes: ['id'],
-          });
-          for (const tc of tierCourses) {
-            const [uc, created] = await UserCourse.findOrCreate({
-              where: { userId: student.id, courseId: tc.id },
-              defaults: { userId: student.id, courseId: tc.id, status: 'enrolled', progress: 0 },
+      const upper = (membershipLevel || '').toUpperCase().trim();
+      if (upper !== 'GENERAL') {
+        const matchedTierIdx = allLevelTiers.findIndex(
+          (t: any) => String(t.code || '').toUpperCase().trim() === upper
+        );
+
+        let unlockedCodes: string[] = [];
+        if (matchedTierIdx >= 0) {
+          unlockedCodes = allLevelTiers
+            .slice(0, matchedTierIdx + 1)
+            .map((t: any) => String(t.code || '').toUpperCase().trim())
+            .filter(Boolean);
+        } else {
+          const fallbackOrder = ['L0', 'L1', 'L2', 'L3', 'L3+', 'L4', 'L5', 'L6', 'L7'];
+          const codeMatch = upper.match(/\bL(\d+\+?)\b/);
+          const code = codeMatch ? `L${codeMatch[1]}` : upper;
+          const idx = fallbackOrder.indexOf(code);
+          unlockedCodes = idx >= 0 ? fallbackOrder.slice(0, idx + 1) : [code];
+        }
+
+        if (unlockedCodes.length > 0) {
+          try {
+            const tierCourses = await Course.findAll({
+              where: { levelCode: { [Op.in]: unlockedCodes } },
+              attributes: ['id'],
             });
-            if (!created && uc.status !== 'enrolled') {
-              await uc.update({ status: 'enrolled' });
+            for (const tc of tierCourses) {
+              const [uc, created] = await UserCourse.findOrCreate({
+                where: { userId: student.id, courseId: tc.id },
+                defaults: { userId: student.id, courseId: tc.id, status: 'enrolled', progress: 0 },
+              });
+              if (!created && uc.status !== 'enrolled') {
+                await uc.update({ status: 'enrolled' });
+              }
             }
-          }
-        } catch (_) {}
+          } catch (_) {}
+        }
       }
     }
 
@@ -299,15 +323,102 @@ export const getAllMilestones = async (req: AuthRequest, res: Response): Promise
 
 // ===== SALES RECORD MANAGEMENT =====
 
+// GET all sales records (with student info)
+export const getAllSalesRecords = async (_req: AuthRequest, res: Response): Promise<any> => {
+  try {
+    const records = await SalesRecord.findAll({
+      include: [
+        {
+          model: User,
+          attributes: ['id', 'name', 'email'],
+        },
+      ],
+      order: [['date', 'DESC'], ['createdAt', 'DESC']],
+    });
+
+    const mapped = records.map((r: any) => {
+      const plain = r.toJSON();
+      return {
+        ...plain,
+        studentId: plain.userId,
+        studentName: plain.User?.name || 'Student',
+        studentEmail: plain.User?.email || '',
+      };
+    });
+
+    return res.status(200).json(mapped);
+  } catch (error) {
+    console.error('Error fetching sales records:', error);
+    return res.status(500).json({ message: 'Internal server error' });
+  }
+};
+
 // ADD sales record
 export const addSalesRecord = async (req: AuthRequest, res: Response): Promise<any> => {
   try {
     const { studentId } = req.params;
-    const { amount, productName, date } = req.body;
-    const record = await SalesRecord.create({ userId: studentId, amount, productName, date: date || new Date() });
+    const { amount, productName, date, imageUrl } = req.body;
+    const record = await SalesRecord.create({
+      userId: studentId,
+      amount,
+      productName,
+      date: date || new Date(),
+      imageUrl: imageUrl || null,
+      status: 'approved',
+    });
     return res.status(201).json(record);
   } catch (error) {
     console.error('Error adding sales record:', error);
+    return res.status(500).json({ message: 'Internal server error' });
+  }
+};
+
+// APPROVE sales record and award +100 XP to student
+export const approveSalesRecord = async (req: AuthRequest, res: Response): Promise<any> => {
+  try {
+    const { recordId } = req.params;
+    const record = await SalesRecord.findByPk(recordId);
+    if (!record) return res.status(404).json({ message: 'Sales record not found' });
+
+    if (record.status === 'approved') {
+      return res.status(200).json({ success: true, message: 'Sales record is already approved', record });
+    }
+
+    await record.update({ status: 'approved' });
+
+    const student = await User.findByPk(record.userId);
+    if (student) {
+      student.points = (student.points || 0) + 100;
+      student.xpPoints = (student.xpPoints || 0) + 100;
+      await student.save();
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Sale approved and +100 XP awarded to student!',
+      record,
+    });
+  } catch (error) {
+    console.error('Error approving sales record:', error);
+    return res.status(500).json({ message: 'Internal server error' });
+  }
+};
+
+// REJECT sales record
+export const rejectSalesRecord = async (req: AuthRequest, res: Response): Promise<any> => {
+  try {
+    const { recordId } = req.params;
+    const record = await SalesRecord.findByPk(recordId);
+    if (!record) return res.status(404).json({ message: 'Sales record not found' });
+
+    await record.update({ status: 'rejected' });
+    return res.status(200).json({
+      success: true,
+      message: 'Sales record rejected',
+      record,
+    });
+  } catch (error) {
+    console.error('Error rejecting sales record:', error);
     return res.status(500).json({ message: 'Internal server error' });
   }
 };

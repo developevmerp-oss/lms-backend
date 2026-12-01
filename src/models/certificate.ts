@@ -8,12 +8,13 @@ export interface CertificateAttributes {
   title: string;
   certificateUrl: string;
   studentId: string;
-  courseId: string;
+  courseId?: string | null;
+  levelCode?: string | null;
   createdAt?: Date;
   updatedAt?: Date;
 }
 
-export interface CertificateCreationAttributes extends Optional<CertificateAttributes, 'id'> {}
+export interface CertificateCreationAttributes extends Optional<CertificateAttributes, 'id' | 'courseId' | 'levelCode'> {}
 
 
 interface Certificate extends CertificateAttributes {
@@ -21,7 +22,8 @@ interface Certificate extends CertificateAttributes {
   title: string;
   certificateUrl: string;
   studentId: string;
-  courseId: string;
+  courseId?: string | null;
+  levelCode?: string | null;
   readonly createdAt: Date;
   readonly updatedAt: Date;
 }
@@ -56,12 +58,16 @@ Certificate.init(
     },
     courseId: {
       type: DataTypes.UUID,
-      allowNull: false,
+      allowNull: true,
       references: {
         model: 'Courses',
         key: 'id'
       },
       onDelete: 'CASCADE'
+    },
+    levelCode: {
+      type: DataTypes.STRING(50),
+      allowNull: true,
     },
   },
   {

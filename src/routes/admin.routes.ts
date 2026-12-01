@@ -10,7 +10,10 @@ import {
   updateMilestone,
   deleteMilestone,
   getAllMilestones,
+  getAllSalesRecords,
   addSalesRecord,
+  approveSalesRecord,
+  rejectSalesRecord,
   deleteSalesRecord,
   getAllBadges,
   createBadge,
@@ -77,7 +80,10 @@ router.put('/milestones/:milestoneId', updateMilestone);
 router.delete('/milestones/:milestoneId', deleteMilestone);
 
 // Sales Records
+router.get('/sales', getAllSalesRecords);
 router.post('/students/:studentId/sales', addSalesRecord);
+router.put('/sales/:recordId/approve', approveSalesRecord);
+router.put('/sales/:recordId/reject', rejectSalesRecord);
 router.delete('/sales/:recordId', deleteSalesRecord);
 
 // Badges
