@@ -42,7 +42,7 @@ export const getActiveOffers = async (_req: Request, res: Response): Promise<any
 // CREATE a new level offer (Admin)
 export const createOffer = async (req: AuthRequest, res: Response): Promise<any> => {
   try {
-    const { title, levelCode, discountType, discountValue, startDate, endDate, isActive, bannerText } = req.body;
+    const { title, levelCode, discountType, discountValue, startDate, endDate, isActive, bannerText, imageUrl } = req.body;
 
     if (!title || !levelCode || discountValue === undefined) {
       return res.status(400).json({ message: 'Title, levelCode, and discountValue are required' });
@@ -57,6 +57,7 @@ export const createOffer = async (req: AuthRequest, res: Response): Promise<any>
       endDate: endDate ? new Date(endDate) : null,
       isActive: isActive !== undefined ? Boolean(isActive) : true,
       bannerText: bannerText || title,
+      imageUrl: imageUrl || null,
     });
 
     return res.status(201).json(offer);
@@ -70,7 +71,7 @@ export const createOffer = async (req: AuthRequest, res: Response): Promise<any>
 export const updateOffer = async (req: AuthRequest, res: Response): Promise<any> => {
   try {
     const { id } = req.params;
-    const { title, levelCode, discountType, discountValue, startDate, endDate, isActive, bannerText } = req.body;
+    const { title, levelCode, discountType, discountValue, startDate, endDate, isActive, bannerText, imageUrl } = req.body;
 
     const offer = await LevelOffer.findByPk(id);
     if (!offer) return res.status(404).json({ message: 'Offer not found' });
@@ -84,6 +85,7 @@ export const updateOffer = async (req: AuthRequest, res: Response): Promise<any>
       endDate: endDate !== undefined ? (endDate ? new Date(endDate) : null) : offer.endDate,
       isActive: isActive !== undefined ? Boolean(isActive) : offer.isActive,
       bannerText: bannerText !== undefined ? bannerText : offer.bannerText,
+      imageUrl: imageUrl !== undefined ? (imageUrl || null) : offer.imageUrl,
     });
 
     return res.status(200).json(offer);
