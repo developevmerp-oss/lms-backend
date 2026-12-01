@@ -47,7 +47,7 @@ export interface AdsOverviewReport {
 async function fetchLiveMetaMarketingData(
   adAccountId: string,
   token: string
-): Promise<{ campaigns: AdCampaignMetric[]; diagnostics?: string } | null> {
+): Promise<{ campaigns: AdCampaignMetric[]; connected?: boolean; diagnostics?: string } | null> {
   try {
     const cleanId = adAccountId.replace(/^act_/, '');
     const controller = new AbortController();
@@ -108,7 +108,14 @@ async function fetchLiveMetaMarketingData(
       };
     });
 
-    return { campaigns: liveCampaigns };
+    return {
+      campaigns: liveCampaigns,
+      connected: true,
+      diagnostics:
+        liveCampaigns.length === 0
+          ? `Connected to Meta Marketing API (act_${cleanId}), 0 campaigns found on this Ad Account.`
+          : undefined,
+    };
   } catch (error: any) {
     return { campaigns: [], diagnostics: `Meta API connection timeout or network failure: ${error.message}` };
   }
@@ -159,6 +166,10 @@ export async function getAdsPerformanceReport(): Promise<AdsOverviewReport> {
       isLive = true;
       source = 'META_MARKETING_API';
       diagnostics = 'Live data fetched from Meta Marketing API.';
+    } else if (liveResult?.connected) {
+      isLive = true;
+      source = 'META_MARKETING_API';
+      diagnostics = liveResult.diagnostics || 'Connected to Meta Marketing API (0 campaigns found).';
     } else if (liveResult?.diagnostics) {
       diagnostics = liveResult.diagnostics;
     }
