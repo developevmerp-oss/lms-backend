@@ -5,6 +5,7 @@ import {
   registerLead,
   getWebinarStats,
   getAllWebinarEvents,
+  registerForWebinarEvent,
   createWebinarEvent,
   updateWebinarEvent,
   deleteWebinarEvent,
@@ -25,6 +26,7 @@ router.post('/register', registerLead);
 
 // Webinar Multi-Event Routes (Accessible to authenticated students & admins)
 router.get('/events', authenticate, getAllWebinarEvents);
+router.post('/events/:id/register', authenticate, registerForWebinarEvent);
 router.post('/events', authenticate, requireAdmin, createWebinarEvent);
 router.put('/events/:id', authenticate, requireAdmin, updateWebinarEvent);
 router.delete('/events/:id', authenticate, requireAdmin, deleteWebinarEvent);

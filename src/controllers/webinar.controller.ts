@@ -1,8 +1,10 @@
 import { Request, Response } from 'express';
 import WebinarRegistration from '../models/webinarRegistration';
 import WebinarEvent from '../models/webinarEvent';
+import User from '../models/user';
 import { Op } from 'sequelize';
 import { sendWhatsAppNotification } from '../services/whatsAppOutbound.service';
+import { AuthRequest } from '../middleware/auth.middleware';
 import { reserveWebinarSeat, sendSeatEmails, DEFAULT_WHATSAPP_URL, DEFAULT_WEBINAR_TITLE } from '../services/webinarSeat.service';
 
 // Helper to format relative time
@@ -194,8 +196,8 @@ export const registerLead = async (req: Request, res: Response): Promise<void> =
   }
 };
 
-// Admin: Get All Webinar Events
-export const getAllWebinarEvents = async (_req: Request, res: Response): Promise<void> => {
+// Get All Webinar Events (with per-user registration status when authenticated)
+export const getAllWebinarEvents = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const events = await WebinarEvent.findAll({
       order: [['scheduledAt', 'DESC']],
@@ -208,14 +210,136 @@ export const getAllWebinarEvents = async (_req: Request, res: Response): Promise
       ],
     });
 
+    const userId = req.user?.id;
+    let userEmail = '';
+    let userPhone = '';
+    if (userId) {
+      const u = await User.findByPk(userId, { attributes: ['email', 'phone'] });
+      if (u?.email) userEmail = String(u.email).trim().toLowerCase();
+      if (u?.phone) userPhone = String(u.phone).trim();
+    }
+    let registeredEventIds = new Set<string>();
+    if (userEmail || userPhone) {
+      const matchers: any[] = [];
+      if (userEmail) matchers.push({ email: userEmail });
+      if (userPhone) matchers.push({ phone: userPhone });
+      const userRegs = await WebinarRegistration.findAll({
+        where: { [Op.or]: matchers },
+        attributes: ['webinarEventId'],
+      });
+      userRegs.forEach((r: any) => {
+        if (r.webinarEventId) registeredEventIds.add(String(r.webinarEventId));
+      });
+    }
+
     const data = events.map((e: any) => ({
       ...e.toJSON(),
       attendeesCount: e.registrations ? e.registrations.length : 0,
+      isRegistered: registeredEventIds.has(String(e.id)),
     }));
 
     res.status(200).json({ success: true, data });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// Authenticated Student: Register for a specific Webinar Event
+export const registerForWebinarEvent = async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const eventId = req.params.id as string;
+    const userId = req.user?.id;
+
+    if (!userId) {
+      res.status(401).json({ success: false, message: 'Authentication required.' });
+      return;
+    }
+
+    const userRecord = await User.findByPk(userId, { attributes: ['name', 'email', 'phone', 'city'] });
+    const userEmail = userRecord?.email ? String(userRecord.email).trim().toLowerCase() : '';
+    if (!userEmail) {
+      res.status(401).json({ success: false, message: 'User email not found.' });
+      return;
+    }
+
+    const event = await WebinarEvent.findByPk(eventId);
+    if (!event) {
+      res.status(404).json({ success: false, message: 'Webinar event not found.' });
+      return;
+    }
+
+    // Check if already registered for this specific webinar event
+    const existing = await WebinarRegistration.findOne({
+      where: {
+        email: userEmail,
+        webinarEventId: eventId,
+      },
+    });
+
+    if (existing) {
+      res.status(200).json({
+        success: true,
+        message: 'You are already registered for this webinar.',
+        data: existing,
+      });
+      return;
+    }
+
+    const { name, email, phone, city, challenge } = req.body || {};
+    const targetEmail = String(email || userEmail).trim().toLowerCase();
+    const studentName = String(name || userRecord?.name || 'Student').trim();
+    const studentPhone = String(phone || userRecord?.phone || '').trim();
+    const studentCity = city !== undefined ? (String(city).trim() || null) : (userRecord?.city || null);
+    const studentChallenge = challenge !== undefined ? (String(challenge).trim() || null) : null;
+
+    if (!studentName || !targetEmail || !studentPhone) {
+      res.status(400).json({
+        success: false,
+        message: 'Full Name, Email address, and WhatsApp Phone number are required.',
+      });
+      return;
+    }
+
+    // If user has an unassigned registration (webinarEventId is null), attach it; otherwise create a new row for this event
+    const unassigned = await WebinarRegistration.findOne({
+      where: {
+        email: targetEmail,
+        webinarEventId: null as any,
+      },
+    });
+
+    let registration: WebinarRegistration;
+    if (unassigned) {
+      await unassigned.update({
+        name: studentName,
+        phone: studentPhone || unassigned.phone,
+        city: studentCity || unassigned.city,
+        challenge: studentChallenge || unassigned.challenge,
+        webinarEventId: eventId,
+      });
+      registration = unassigned;
+    } else {
+      registration = await WebinarRegistration.create({
+        name: studentName,
+        email: targetEmail,
+        phone: studentPhone,
+        city: studentCity,
+        challenge: studentChallenge,
+        source: 'student-webinar-hub',
+        webinarEventId: eventId,
+      } as any);
+    }
+
+    sendSeatEmails({ registration, activeEvent: event }).catch(() => {});
+
+    res.status(201).json({
+      success: true,
+      message: 'Successfully registered for the webinar!',
+      data: registration,
+    });
+  } catch (error: any) {
+    console.error('Student Webinar Registration Error:', error);
+    res.status(500).json({ success: false, message: error.message || 'Failed to register for webinar.' });
   }
 };
 

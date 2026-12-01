@@ -7,9 +7,11 @@ export interface SalesRecordAttributes {
   amount: number;
   productName: string;
   date: Date;
+  imageUrl?: string | null;
+  status?: 'pending' | 'approved' | 'rejected' | string;
 }
 
-export interface SalesRecordCreationAttributes extends Optional<SalesRecordAttributes, 'id'> {}
+export interface SalesRecordCreationAttributes extends Optional<SalesRecordAttributes, 'id' | 'imageUrl' | 'status'> {}
 
 interface SalesRecord extends SalesRecordAttributes {}
 class SalesRecord extends Model<SalesRecordAttributes, SalesRecordCreationAttributes> implements SalesRecordAttributes {}
@@ -37,6 +39,14 @@ SalesRecord.init(
     date: {
       type: DataTypes.DATE,
       defaultValue: DataTypes.NOW,
+    },
+    imageUrl: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+    },
+    status: {
+      type: DataTypes.STRING(30),
+      defaultValue: 'pending',
     },
   },
   {

@@ -78,7 +78,7 @@ export const getStudentStats = async (req: AuthRequest, res: Response): Promise<
           { model: Badge, as: 'badges' },
           { model: Portfolio, as: 'portfolios', attributes: ['id', 'title', 'technique', 'imageUrl', 'feedback', 'createdAt'] },
           { model: Milestone, as: 'milestones', attributes: ['id', 'name', 'completed', 'completedAt', 'order'] },
-          { model: SalesRecord, as: 'salesRecords', attributes: ['id', 'amount', 'productName', 'date'] },
+          { model: SalesRecord, as: 'salesRecords', attributes: ['id', 'amount', 'productName', 'date', 'imageUrl', 'status'] },
           {
             model: Course,
             as: 'courses',
@@ -390,30 +390,27 @@ export const deleteStudentCommunityWin = async (req: AuthRequest, res: Response)
 export const addStudentSalesRecord = async (req: AuthRequest, res: Response): Promise<any> => {
   try {
     const studentId = req.user?.id;
-    const { amount, productName, date } = req.body;
+    const { amount, productName, date, imageUrl } = req.body;
 
     if (!studentId) return res.status(401).json({ message: 'Unauthorized' });
     if (!amount || !productName) return res.status(400).json({ message: 'Amount and Product Name are required' });
+    if (!imageUrl || !String(imageUrl).trim()) {
+      return res.status(400).json({ message: 'Product image is required' });
+    }
 
     const record = await SalesRecord.create({
       userId: studentId,
       amount: parseFloat(amount),
       productName,
-      date: date || new Date()
+      date: date || new Date(),
+      imageUrl: String(imageUrl).trim(),
+      status: 'pending',
     });
-
-    // Credit student with +100 XP for making a sale
-    const student = await User.findByPk(studentId);
-    if (student) {
-      student.points = (student.points || 0) + 100;
-      student.xpPoints = (student.xpPoints || 0) + 100;
-      await student.save();
-    }
 
     return res.status(201).json({
       success: true,
       record,
-      message: 'Sales record logged successfully! +100 XP awarded!'
+      message: 'Sales record submitted for admin approval! +100 XP will be awarded once approved.'
     });
   } catch (error) {
     console.error('Error adding sales record:', error);
