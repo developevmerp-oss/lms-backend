@@ -1,6 +1,7 @@
 import db from '../models';
 import { normalizeEmail, normalizePhone, detectDuplicatesAndConflicts, logCrmActivity } from './crm.service';
 import { getGraphApiBaseUrl, getInstagramApiBaseUrl } from '../config/metaApiVersions';
+import { dispatchWorkflowEvent } from './workflowEngine.service';
 
 export interface MetaLeadFieldData {
   name: string;
@@ -144,6 +145,17 @@ export async function ingestMetaLead(leadData: MetaLeadPayload, pageId?: string)
       `Auto-captured via Facebook Lead Ads from Campaign: ${leadData.campaign_name || leadData.campaign_id || 'N/A'}`,
       null
     );
+
+    dispatchWorkflowEvent({
+      eventType: 'NEW_LEAD',
+      payload: {
+        leadId: newLead.id,
+        studentName: newLead.fullName,
+        studentEmail: newLead.email || undefined,
+        studentPhone: newLead.phone || undefined,
+        courseName: newLead.interestedCourseOrTier || 'Resin Art Masterclass',
+      },
+    }).catch(() => {});
 
     return { success: true, leadId: newLead.id };
   } catch (err: any) {

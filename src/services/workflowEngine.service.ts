@@ -30,7 +30,7 @@ export async function dispatchWorkflowEvent(event: WorkflowTriggerEvent): Promis
     const activeWorkflows = await db.AutomationWorkflow.findAll({
       where: {
         triggerType: event.eventType,
-        status: 'active',
+        isActive: true,
       },
     });
 
@@ -38,24 +38,20 @@ export async function dispatchWorkflowEvent(event: WorkflowTriggerEvent): Promis
       return;
     }
 
-    for (const wf of activeWorkflows) {
-      executeWorkflowAsync(wf, event).catch((err) => {
-        console.error(`[WorkflowEngine] Error executing workflow ${wf.id} (${wf.name}):`, err?.message);
-      });
-    }
+    await Promise.all(
+      activeWorkflows.map((wf: any) =>
+        executeWorkflowAsync(wf, event).catch((err) => {
+          console.error(`[WorkflowEngine] Error executing workflow ${wf.id} (${wf.name}):`, err?.message);
+        })
+      )
+    );
   } catch (err: any) {
     console.error('[WorkflowEngine] dispatchWorkflowEvent failed:', err?.message);
   }
 }
 
 async function executeWorkflowAsync(workflow: any, event: WorkflowTriggerEvent): Promise<void> {
-  const log = await db.WorkflowExecutionLog.create({
-    workflowId: workflow.id,
-    triggerEvent: event.eventType,
-    status: 'running',
-    contextPayload: event.payload,
-    startedAt: new Date(),
-  });
+  const triggerEntityId = event.payload.leadId || event.payload.userId || event.payload.paymentId || null;
 
   try {
     const actions = workflow.actions || [];
@@ -66,14 +62,32 @@ async function executeWorkflowAsync(workflow: any, event: WorkflowTriggerEvent):
         case 'SEND_WHATSAPP': {
           const recipientPhone = event.payload.studentPhone;
           if (recipientPhone) {
-            const templateName = action.templateName || 'welcome_general';
-            const params = action.params || [];
+            const templateName = (action.templateName || 'hello_world').trim();
+            const isDefaultHelloWorld = templateName === 'hello_world';
+            const rawParams = Array.isArray(action.params) ? action.params : [];
+            const resolvedParams = rawParams
+              .map((p: string) => String(event.payload[p as keyof typeof event.payload] || p))
+              .filter(Boolean);
+
             const sendRes = await sendWhatsAppNotification({
+              leadId: event.payload.leadId,
+              userId: event.payload.userId,
               phoneNumber: recipientPhone,
               templateName,
-              parameters: params.map((p: string) => event.payload[p as keyof typeof event.payload] || p),
+              text: templateName === 'custom_text' ? action.text || `Hello ${event.payload.studentName || 'there'}!` : undefined,
+              parameters:
+                isDefaultHelloWorld || templateName === 'custom_text' || resolvedParams.length === 0
+                  ? {}
+                  : {
+                      components: [
+                        {
+                          type: 'body',
+                          parameters: resolvedParams.map((val: string) => ({ type: 'text', text: val })),
+                        },
+                      ],
+                    },
             });
-            results.push({ action: 'SEND_WHATSAPP', phone: normalizePhoneNumber(recipientPhone), result: sendRes });
+            results.push({ action: 'SEND_WHATSAPP', templateName, phone: normalizePhoneNumber(recipientPhone), result: sendRes });
           } else {
             results.push({ action: 'SEND_WHATSAPP', skipped: true, reason: 'No phone number provided in event payload' });
           }
@@ -92,6 +106,7 @@ async function executeWorkflowAsync(workflow: any, event: WorkflowTriggerEvent):
               await logCrmActivity(
                 lead.id,
                 'lead_assigned',
+                'Workflow Auto-Assignment',
                 `Workflow "${workflow.name}" auto-assigned lead to ${admin ? admin.name : 'Staff'}`,
                 null
               );
@@ -120,22 +135,33 @@ async function executeWorkflowAsync(workflow: any, event: WorkflowTriggerEvent):
       }
     }
 
-    await log.update({
-      status: 'completed',
-      actionsExecuted: results,
-      completedAt: new Date(),
+    await db.WorkflowExecutionLog.create({
+      workflowId: workflow.id,
+      triggerEntityId,
+      status: 'SUCCESS',
+      executionLog: {
+        eventType: event.eventType,
+        payload: event.payload,
+        results,
+      },
+      executedAt: new Date(),
     });
 
-    // Update workflow last run
     await workflow.update({
-      lastRunAt: new Date(),
+      lastExecutedAt: new Date(),
       executionCount: (workflow.executionCount || 0) + 1,
     });
   } catch (execErr: any) {
-    await log.update({
-      status: 'failed',
-      errorMessage: execErr?.message,
-      completedAt: new Date(),
+    await db.WorkflowExecutionLog.create({
+      workflowId: workflow.id,
+      triggerEntityId,
+      status: 'FAILED',
+      executionLog: {
+        eventType: event.eventType,
+        payload: event.payload,
+      },
+      errorMessage: execErr?.message || 'Workflow execution failed',
+      executedAt: new Date(),
     });
   }
 }
