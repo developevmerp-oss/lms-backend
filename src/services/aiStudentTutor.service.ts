@@ -1,5 +1,6 @@
 import db from '../models';
 import { Op } from 'sequelize';
+import { logGeminiUsageSafe } from './usageCost.service';
 
 // ── RATE LIMITING PER STUDENT (In-Memory) ───────────────────────────────────
 const studentRateLimitStore = new Map<string, { count: number; resetAt: number }>();
@@ -556,6 +557,7 @@ CRITICAL MENTOR RULES:
           const candidateText = geminiData.candidates?.[0]?.content?.parts?.[0]?.text;
           if (candidateText && candidateText.trim().length > 30) {
             finalReply = candidateText.trim();
+            logGeminiUsageSafe('student_tutor_prompt', model, geminiData);
             break;
           }
         }

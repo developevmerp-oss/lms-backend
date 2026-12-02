@@ -11,6 +11,7 @@ import {
   fetchSystemSnapshot,
 } from './aiAdminAnalytics';
 import { getAdsPerformanceReport } from './adsReporting.service';
+import { logGeminiUsageSafe } from './usageCost.service';
 import { sequelize } from '../config/database';
 
 // ── RATE LIMITING PER ADMIN (In-Memory) ─────────────────────────────────────
@@ -375,6 +376,7 @@ ${JSON.stringify(liveData, null, 2)}
           const candidateText = geminiData.candidates?.[0]?.content?.parts?.[0]?.text;
           if (candidateText && candidateText.trim().length > 20) {
             finalReply = candidateText.trim();
+            logGeminiUsageSafe('admin_assistant_prompt', model, geminiData);
             break;
           }
         }
