@@ -1,4 +1,6 @@
 import db from '../models';
+import { sequelize } from '../config/database';
+import { QueryTypes } from 'sequelize';
 import { normalizeEmail, normalizePhone, detectDuplicatesAndConflicts, logCrmActivity } from './crm.service';
 import { getGraphApiBaseUrl, getInstagramApiBaseUrl } from '../config/metaApiVersions';
 import { dispatchWorkflowEvent } from './workflowEngine.service';
@@ -210,8 +212,20 @@ export async function fetchConnectedPages(userOrSystemToken: string): Promise<an
   }
 }
 
+function isVideoMediaUrl(url: string): boolean {
+  return /\.(mp4|mov|webm|m4v)(\?.*)?$/i.test(url) || /\/video\/upload\//i.test(url);
+}
+
+function normalizeInstagramImageUrl(url: string): string {
+  // Convert uploaded PNG/WebP images hosted on Cloudinary to JPEG on-the-fly for Instagram API compliance
+  if (/^https?:\/\/res\.cloudinary\.com\/.+\/image\/upload\/(?!f_jpg)/i.test(url)) {
+    return url.replace('/image/upload/', '/image/upload/f_jpg,q_auto/');
+  }
+  return url;
+}
+
 /**
- * Publish a feed post or photo post to a Facebook Page via Meta Graph API
+ * Publish a feed post, photo post, or video post to a Facebook Page via Meta Graph API
  */
 export async function publishFacebookPost(
   pageId: string,
@@ -226,12 +240,21 @@ export async function publishFacebookPost(
     };
 
     if (content.imageUrl) {
-      endpoint = `${getGraphApiBaseUrl()}/${pageId}/photos`;
-      body = {
-        url: content.imageUrl,
-        caption: content.message,
-        access_token: pageAccessToken,
-      };
+      if (isVideoMediaUrl(content.imageUrl)) {
+        endpoint = `${getGraphApiBaseUrl()}/${pageId}/videos`;
+        body = {
+          file_url: content.imageUrl,
+          description: content.message,
+          access_token: pageAccessToken,
+        };
+      } else {
+        endpoint = `${getGraphApiBaseUrl()}/${pageId}/photos`;
+        body = {
+          url: content.imageUrl,
+          caption: content.message,
+          access_token: pageAccessToken,
+        };
+      }
     } else if (content.link) {
       body.link = content.link;
     }
@@ -240,7 +263,7 @@ export async function publishFacebookPost(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(25000),
     });
 
     const data: any = await res.json();
@@ -255,7 +278,7 @@ export async function publishFacebookPost(
 }
 
 /**
- * Publish an image container post to Instagram Business Account via Meta Graph API
+ * Publish an image or video/Reel container post to Instagram Business Account via Meta Graph API
  * Features container readiness polling before publish call
  */
 export async function publishInstagramPost(
@@ -271,21 +294,31 @@ export async function publishInstagramPost(
     ) {
       return {
         success: false,
-        error: 'Instagram requires a publicly accessible HTTP/HTTPS image URL. Localhost URLs are rejected by Meta.',
+        error: 'Instagram requires a publicly accessible HTTP/HTTPS media URL. Localhost URLs are rejected by Meta.',
       };
     }
+
+    const isVideo = isVideoMediaUrl(content.imageUrl);
+    const mediaPayload = isVideo
+      ? {
+          media_type: 'REELS',
+          video_url: content.imageUrl,
+          caption: content.caption,
+          access_token: accessToken,
+        }
+      : {
+          image_url: normalizeInstagramImageUrl(content.imageUrl),
+          caption: content.caption,
+          access_token: accessToken,
+        };
 
     // Step 1: Create media container
     const containerUrl = `${getInstagramApiBaseUrl()}/${igUserId}/media`;
     const containerRes = await fetch(containerUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        image_url: content.imageUrl,
-        caption: content.caption,
-        access_token: accessToken,
-      }),
-      signal: AbortSignal.timeout(15000),
+      body: JSON.stringify(mediaPayload),
+      signal: AbortSignal.timeout(20000),
     });
 
     const containerData: any = await containerRes.json();
@@ -570,6 +603,238 @@ export async function testMetaToken(token: string): Promise<{
     return { valid: true, id: data.id, name: data.name, appId, type, expiresAt, scopes };
   } catch (err: any) {
     return { valid: false, error: err?.message || 'Network timeout inspecting Meta token' };
+  }
+}
+
+export interface SocialCommentReply {
+  id: string;
+  authorName: string;
+  text: string;
+  createdAt: string;
+}
+
+export interface SocialCommentItem {
+  id: string;
+  platform: 'facebook' | 'instagram';
+  authorName: string;
+  authorId: string | null;
+  text: string;
+  createdAt: string;
+  likesCount: number;
+  replies: SocialCommentReply[];
+}
+
+/**
+ * Fetch comments and nested replies for a Facebook Page post or Instagram media object
+ */
+export async function fetchPostComments(
+  platform: 'facebook' | 'instagram',
+  postId: string,
+  accessToken: string
+): Promise<{ success: boolean; comments: SocialCommentItem[]; error?: string }> {
+  try {
+    const url =
+      platform === 'facebook'
+        ? `${getGraphApiBaseUrl()}/${encodeURIComponent(postId)}/comments?fields=id,message,created_time,from{id,name},like_count,comments{id,message,created_time,from{id,name}}&order=reverse_chronological&limit=25&access_token=${encodeURIComponent(accessToken)}`
+        : `${getInstagramApiBaseUrl()}/${encodeURIComponent(postId)}/comments?fields=id,text,timestamp,username,from{id,username},like_count,replies{id,text,timestamp,username,from{id,username}}&limit=25&access_token=${encodeURIComponent(accessToken)}`;
+
+    const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+    const data: any = await res.json();
+
+    if (!res.ok || data.error) {
+      return {
+        success: false,
+        comments: [],
+        error: data.error?.message || `Failed to load ${platform} comments`,
+      };
+    }
+
+    const rawComments = Array.isArray(data.data) ? data.data : [];
+    const comments: SocialCommentItem[] = rawComments.map((c: any) => {
+      if (platform === 'facebook') {
+        const nested = Array.isArray(c.comments?.data) ? c.comments.data : [];
+        return {
+          id: c.id,
+          platform: 'facebook',
+          authorName: c.from?.name || 'Facebook User',
+          authorId: c.from?.id || null,
+          text: c.message || '',
+          createdAt: c.created_time || new Date().toISOString(),
+          likesCount: c.like_count || 0,
+          replies: nested.map((r: any) => ({
+            id: r.id,
+            authorName: r.from?.name || 'Facebook User',
+            text: r.message || '',
+            createdAt: r.created_time || new Date().toISOString(),
+          })),
+        };
+      }
+
+      const igReplies = Array.isArray(c.replies?.data) ? c.replies.data : [];
+      return {
+        id: c.id,
+        platform: 'instagram',
+        authorName: c.username ? `@${c.username}` : c.from?.username ? `@${c.from.username}` : 'Instagram User',
+        authorId: c.from?.id || null,
+        text: c.text || '',
+        createdAt: c.timestamp || new Date().toISOString(),
+        likesCount: c.like_count || 0,
+        replies: igReplies.map((r: any) => ({
+          id: r.id,
+          authorName: r.username ? `@${r.username}` : r.from?.username ? `@${r.from.username}` : 'Instagram User',
+          text: r.text || '',
+          createdAt: r.timestamp || new Date().toISOString(),
+        })),
+      };
+    });
+
+    return { success: true, comments };
+  } catch (err: any) {
+    return { success: false, comments: [], error: err?.message || 'Network error loading comments' };
+  }
+}
+
+/**
+ * Reply to a comment or post a new comment on Facebook Page or Instagram Business media
+ */
+export async function replyToPostComment(
+  platform: 'facebook' | 'instagram',
+  targetId: string,
+  message: string,
+  accessToken: string,
+  mode: 'comment' | 'post' = 'comment'
+): Promise<{ success: boolean; commentId?: string; error?: string }> {
+  try {
+    const edge = platform === 'instagram' && mode === 'comment' ? 'replies' : 'comments';
+    const base = platform === 'instagram' ? getInstagramApiBaseUrl() : getGraphApiBaseUrl();
+    const url = `${base}/${encodeURIComponent(targetId)}/${edge}`;
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message,
+        access_token: accessToken,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+
+    const data: any = await res.json();
+    if (!res.ok || data.error) {
+      return {
+        success: false,
+        error: data.error?.message || `Failed to post reply on ${platform}`,
+      };
+    }
+
+    return { success: true, commentId: data.id };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Network error posting comment reply' };
+  }
+}
+
+/**
+ * Persist an incoming Meta Page `feed` webhook event (post, comment, reaction)
+ */
+export async function recordMetaFeedWebhookEvent(pageId: string, value: any): Promise<void> {
+  try {
+    await sequelize.query(
+      `INSERT INTO "MetaFeedEvents" (
+         "id", "pageId", "item", "verb", "postId", "commentId", "parentId",
+         "senderId", "senderName", "message", "rawPayload", "createdAt"
+       ) VALUES (
+         gen_random_uuid(), :pageId, :item, :verb, :postId, :commentId, :parentId,
+         :senderId, :senderName, :message, :rawPayload, NOW()
+       );`,
+      {
+        replacements: {
+          pageId: String(pageId || ''),
+          item: String(value?.item || 'unknown'),
+          verb: String(value?.verb || 'add'),
+          postId: value?.post_id ? String(value.post_id) : null,
+          commentId: value?.comment_id ? String(value.comment_id) : null,
+          parentId: value?.parent_id ? String(value.parent_id) : null,
+          senderId: value?.from?.id ? String(value.from.id) : null,
+          senderName: value?.from?.name ? String(value.from.name) : null,
+          message: value?.message ? String(value.message) : null,
+          rawPayload: JSON.stringify(value || {}),
+        },
+        type: QueryTypes.INSERT,
+      }
+    );
+  } catch (err: any) {
+    console.warn('[MetaSocialService] Failed to record feed webhook event:', err?.message);
+  }
+}
+
+/**
+ * Fetch recent Meta Page `feed` webhook events
+ */
+export async function getRecentMetaFeedEvents(limit = 15): Promise<any[]> {
+  try {
+    const rows = await sequelize.query(
+      `SELECT "id", "pageId", "item", "verb", "postId", "commentId", "parentId", "senderId", "senderName", "message", "createdAt"
+       FROM "MetaFeedEvents"
+       ORDER BY "createdAt" DESC
+       LIMIT :limit;`,
+      {
+        replacements: { limit },
+        type: QueryTypes.SELECT,
+      }
+    );
+    return Array.isArray(rows) ? rows : [];
+  } catch (err: any) {
+    console.warn('[MetaSocialService] Failed to load feed webhook events:', err?.message);
+    return [];
+  }
+}
+
+/**
+ * Update the caption/message of an existing Facebook Page post
+ */
+export async function updateFacebookPost(
+  postId: string,
+  message: string,
+  pageAccessToken: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const url = `${getGraphApiBaseUrl()}/${encodeURIComponent(postId)}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message, access_token: pageAccessToken }),
+      signal: AbortSignal.timeout(10000),
+    });
+    const data: any = await res.json();
+    if (!res.ok || data.error) {
+      return { success: false, error: data.error?.message || 'Failed to update Facebook post' };
+    }
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Network error updating Facebook post' };
+  }
+}
+
+/**
+ * Delete a published Facebook Page post
+ */
+export async function deleteFacebookPost(
+  postId: string,
+  pageAccessToken: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const url = `${getGraphApiBaseUrl()}/${encodeURIComponent(postId)}?access_token=${encodeURIComponent(pageAccessToken)}`;
+    const res = await fetch(url, {
+      method: 'DELETE',
+      signal: AbortSignal.timeout(10000),
+    });
+    const data: any = await res.json();
+    if (!res.ok || data.error) {
+      return { success: false, error: data.error?.message || 'Failed to delete Facebook post' };
+    }
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Network error deleting Facebook post' };
   }
 }
 
