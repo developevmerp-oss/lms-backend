@@ -1,6 +1,7 @@
 import { Response } from 'express';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { getAdsPerformanceReport, proposeAdCampaignDraft } from '../services/adsReporting.service';
+import { logUsageEvent } from '../services/usageCost.service';
 
 /**
  * GET /api/ads/performance
@@ -37,6 +38,17 @@ export const createCampaignDraft = async (req: AuthRequest, res: Response): Prom
       creativeHeadline: creativeHeadline || 'Learn Resin & Traditional Art',
       creativeBody: creativeBody || 'Join certified online workshops today.',
     });
+
+    if (result?.success !== false) {
+      const normalizedPlatform = String(platform || '').toUpperCase().includes('GOOGLE') ? 'google_ads' : 'meta_ads';
+      logUsageEvent({
+        integrationName: normalizedPlatform,
+        eventType: 'campaign_draft_created',
+        unitsUsed: 1,
+        costInr: 0,
+        metadata: { name, objective: objective || 'LEAD_GENERATION', dailyBudgetInr: dailyBudgetInr || 500 },
+      }).catch(() => {});
+    }
 
     return res.status(201).json(result);
   } catch (error: any) {

@@ -23,6 +23,17 @@ import {
 import { encryptSecret, decryptSecret, isEncrypted } from '../utils/crypto.util';
 import { verifyMetaWebhookSignature } from '../utils/whatsAppCanonical.util';
 import { META_API_VERSIONS } from '../config/metaApiVersions';
+import { logUsageEvent } from '../services/usageCost.service';
+
+function trackMetaSocialUsage(eventType: string, metadata?: any): void {
+  logUsageEvent({
+    integrationName: 'meta_social',
+    eventType,
+    unitsUsed: 1,
+    costInr: 0,
+    metadata,
+  }).catch(() => {});
+}
 
 function resolveDecryptedToken(stored?: string | null): string {
   if (!stored) return '';
@@ -339,6 +350,7 @@ export const publishSocialPost = async (req: AuthRequest, res: Response): Promis
       if (!result.success) {
         return res.status(502).json(result);
       }
+      trackMetaSocialUsage('facebook_post_published', { postId: result.postId });
       return res.status(200).json({ success: true, message: 'Published to Facebook Page successfully!', postId: result.postId });
     } else if (targetPlatform === 'INSTAGRAM_BUSINESS') {
       if (!imageUrl) {
@@ -355,6 +367,7 @@ export const publishSocialPost = async (req: AuthRequest, res: Response): Promis
       if (!result.success) {
         return res.status(502).json(result);
       }
+      trackMetaSocialUsage('instagram_post_published', { postId: result.postId, username: result.username });
       const handle = result.username ? ` (@${result.username})` : '';
       return res.status(200).json({
         success: true,
@@ -480,6 +493,12 @@ export const replyToSocialComment = async (req: AuthRequest, res: Response): Pro
       return res.status(502).json({ success: false, message: result.error || 'Failed to publish comment reply.' });
     }
 
+    trackMetaSocialUsage(`${validPlatform}_comment_replied`, {
+      targetId: cleanTargetId,
+      mode: replyMode,
+      commentId: result.commentId,
+    });
+
     return res.status(200).json({
       success: true,
       message: 'Reply published successfully!',
@@ -560,6 +579,7 @@ export const editSocialPost = async (req: AuthRequest, res: Response): Promise<a
       if (!toggleRes.success) {
         return res.status(502).json({ success: false, message: toggleRes.error || 'Failed to update Instagram comments setting.' });
       }
+      trackMetaSocialUsage('instagram_comment_setting_updated', { postId, commentEnabled: Boolean(commentEnabled) });
       return res.status(200).json({
         success: true,
         mode: 'comment_toggle',
@@ -577,6 +597,7 @@ export const editSocialPost = async (req: AuthRequest, res: Response): Promise<a
       if (!result.success) {
         return res.status(502).json({ success: false, message: result.error || 'Failed to update post.' });
       }
+      trackMetaSocialUsage('facebook_post_edited', { postId });
       return res.status(200).json({
         success: true,
         mode: 'caption',
@@ -617,6 +638,12 @@ export const editSocialPost = async (req: AuthRequest, res: Response): Promise<a
           deleteWarning = delResult.error;
         }
       }
+
+      trackMetaSocialUsage('instagram_post_republished', {
+        previousPostId: postId,
+        newPostId: publishResult.postId,
+        previousDeleted,
+      });
 
       return res.status(200).json({
         success: true,
@@ -661,6 +688,7 @@ export const editSocialPost = async (req: AuthRequest, res: Response): Promise<a
       }
     }
 
+    trackMetaSocialUsage('facebook_post_republished', { previousPostId: postId, newPostId: fbPublish.postId, previousDeleted });
     return res.status(200).json({
       success: true,
       mode: 'republish',
@@ -705,6 +733,7 @@ export const deleteSocialPost = async (req: AuthRequest, res: Response): Promise
           message: `${result.error || 'Failed to delete Instagram post.'} (Note: Deleting Instagram posts via API requires the "instagram_manage_contents" permission on your Meta App; otherwise delete directly in Instagram.)`,
         });
       }
+      trackMetaSocialUsage('instagram_post_deleted', { postId });
       return res.status(200).json({ success: true, message: 'Instagram post deleted successfully!' });
     }
 
@@ -713,6 +742,7 @@ export const deleteSocialPost = async (req: AuthRequest, res: Response): Promise
       return res.status(502).json({ success: false, message: result.error || 'Failed to delete post.' });
     }
 
+    trackMetaSocialUsage('facebook_post_deleted', { postId });
     return res.status(200).json({ success: true, message: 'Facebook Page post deleted successfully!' });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
