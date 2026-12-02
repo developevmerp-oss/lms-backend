@@ -1,3 +1,4 @@
+import https from 'https';
 import db from '../models';
 import { sequelize } from '../config/database';
 import { QueryTypes } from 'sequelize';
@@ -842,17 +843,52 @@ export async function updateInstagramPostComments(
   }
 }
 
+function deleteOverIpv4(url: string): Promise<{ ok: boolean; data: any }> {
+  return new Promise((resolve, reject) => {
+    const req = https.request(url, { method: 'DELETE', family: 4, timeout: 10000 }, (res) => {
+      let body = '';
+      res.on('data', (chunk) => {
+        body += chunk;
+      });
+      res.on('end', () => {
+        try {
+          const parsed = body ? JSON.parse(body) : {};
+          const status = res.statusCode || 500;
+          resolve({ ok: status >= 200 && status < 300, data: parsed });
+        } catch (err) {
+          reject(err);
+        }
+      });
+    });
+    req.on('timeout', () => req.destroy(new Error('Request timed out')));
+    req.on('error', reject);
+    req.end();
+  });
+}
+
 async function deleteMetaNode(
   url: string,
-  fallbackError: string
+  fallbackError: string,
+  forceIpv4 = false
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const res = await fetch(url, {
-      method: 'DELETE',
-      signal: AbortSignal.timeout(10000),
-    });
-    const data: any = await res.json();
-    if (!res.ok || data.error || data.success === false) {
+    let ok = false;
+    let data: any = {};
+
+    if (forceIpv4) {
+      const result = await deleteOverIpv4(url);
+      ok = result.ok;
+      data = result.data;
+    } else {
+      const res = await fetch(url, {
+        method: 'DELETE',
+        signal: AbortSignal.timeout(10000),
+      });
+      ok = res.ok;
+      data = await res.json();
+    }
+
+    if (!ok || data.error || data.success === false) {
       return { success: false, error: data.error?.message || fallbackError };
     }
     return { success: true };
@@ -869,17 +905,18 @@ export async function deleteFacebookPost(
   pageAccessToken: string
 ): Promise<{ success: boolean; error?: string }> {
   const url = `${getGraphApiBaseUrl()}/${encodeURIComponent(postId)}?access_token=${encodeURIComponent(pageAccessToken)}`;
-  return deleteMetaNode(url, 'Failed to delete Facebook post');
+  return deleteMetaNode(url, 'Failed to delete Facebook post', false);
 }
 
 /**
  * Delete a published Instagram Business media post
+ * Forces IPv4 to avoid Meta Graph API subcode 2207085 IPv6 routing failures on DELETE
  */
 export async function deleteInstagramPost(
   postId: string,
   accessToken: string
 ): Promise<{ success: boolean; error?: string }> {
   const url = `${getInstagramApiBaseUrl()}/${encodeURIComponent(postId)}?access_token=${encodeURIComponent(accessToken)}`;
-  return deleteMetaNode(url, 'Failed to delete Instagram post');
+  return deleteMetaNode(url, 'Failed to delete Instagram post', true);
 }
 
