@@ -5,6 +5,7 @@ import { QueryTypes } from 'sequelize';
 import { normalizeEmail, normalizePhone, detectDuplicatesAndConflicts, logCrmActivity } from './crm.service';
 import { getGraphApiBaseUrl, getInstagramApiBaseUrl } from '../config/metaApiVersions';
 import { dispatchWorkflowEvent } from './workflowEngine.service';
+import { logUsageEvent } from './usageCost.service';
 
 export interface MetaLeadFieldData {
   name: string;
@@ -157,6 +158,19 @@ export async function ingestMetaLead(leadData: MetaLeadPayload, pageId?: string)
         studentEmail: newLead.email || undefined,
         studentPhone: newLead.phone || undefined,
         courseName: newLead.interestedCourseOrTier || 'Resin Art Masterclass',
+      },
+    }).catch(() => {});
+
+    logUsageEvent({
+      integrationName: 'meta_ads',
+      eventType: 'lead_ads_ingested',
+      unitsUsed: 1,
+      costInr: 0,
+      metadata: {
+        leadId: newLead.id,
+        campaignId: leadData.campaign_id || null,
+        campaignName: leadData.campaign_name || null,
+        adId: leadData.ad_id || null,
       },
     }).catch(() => {});
 
