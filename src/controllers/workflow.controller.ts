@@ -3,6 +3,31 @@ import db from '../models';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { dispatchWorkflowEvent } from '../services/workflowEngine.service';
 
+function serializeWorkflow(wf: any) {
+  const plain = wf?.toJSON ? wf.toJSON() : wf;
+  return {
+    ...plain,
+    status: plain.isActive === false ? 'inactive' : 'active',
+    lastRunAt: plain.lastExecutedAt || null,
+  };
+}
+
+function serializeWorkflowLog(log: any) {
+  const plain = log?.toJSON ? log.toJSON() : log;
+  const execLog = plain.executionLog || {};
+  const mappedStatus =
+    plain.status === 'SUCCESS' ? 'completed' : plain.status === 'FAILED' ? 'failed' : String(plain.status || '').toLowerCase();
+  return {
+    ...plain,
+    status: mappedStatus,
+    rawStatus: plain.status,
+    triggerEvent: execLog.eventType || plain.workflow?.triggerType || 'WORKFLOW_EVENT',
+    contextPayload: execLog.payload || {},
+    actionsExecuted: execLog.results || [],
+    startedAt: plain.executedAt || plain.createdAt,
+  };
+}
+
 /**
  * GET /api/admin/workflows
  * Lists all configured workflows
@@ -12,7 +37,7 @@ export const getWorkflows = async (_req: AuthRequest, res: Response): Promise<an
     const workflows = await db.AutomationWorkflow.findAll({
       order: [['createdAt', 'DESC']],
     });
-    return res.status(200).json({ success: true, data: workflows });
+    return res.status(200).json({ success: true, data: workflows.map(serializeWorkflow) });
   } catch (error: any) {
     console.error('[Get Workflows Error]:', error);
     return res.status(500).json({ success: false, message: error.message });
@@ -25,7 +50,7 @@ export const getWorkflows = async (_req: AuthRequest, res: Response): Promise<an
  */
 export const createWorkflow = async (req: AuthRequest, res: Response): Promise<any> => {
   try {
-    const { name, description, triggerType, triggerConditions, actions, status } = req.body;
+    const { name, triggerType, triggerConditions, conditions, actions, status, isActive } = req.body;
 
     if (!name || !triggerType || !actions || !Array.isArray(actions)) {
       return res.status(400).json({
@@ -34,20 +59,25 @@ export const createWorkflow = async (req: AuthRequest, res: Response): Promise<a
       });
     }
 
+    const resolvedActive = typeof isActive === 'boolean' ? isActive : status !== 'inactive';
+    const resolvedConditions = Array.isArray(conditions)
+      ? conditions
+      : Array.isArray(triggerConditions)
+      ? triggerConditions
+      : [];
+
     const workflow = await db.AutomationWorkflow.create({
       name: name.trim(),
-      description: description || null,
       triggerType,
-      triggerConditions: triggerConditions || null,
+      conditions: resolvedConditions,
       actions,
-      status: status || 'active',
-      createdBy: req.user!.id,
+      isActive: resolvedActive,
     });
 
     return res.status(201).json({
       success: true,
       message: 'Workflow created successfully.',
-      data: workflow,
+      data: serializeWorkflow(workflow),
     });
   } catch (error: any) {
     console.error('[Create Workflow Error]:', error);
@@ -68,21 +98,26 @@ export const updateWorkflow = async (req: AuthRequest, res: Response): Promise<a
       return res.status(404).json({ success: false, message: 'Workflow not found.' });
     }
 
-    const { name, description, triggerType, triggerConditions, actions, status } = req.body;
+    const { name, triggerType, triggerConditions, conditions, actions, status, isActive } = req.body;
+    const resolvedActive =
+      typeof isActive === 'boolean'
+        ? isActive
+        : status !== undefined
+        ? status !== 'inactive'
+        : workflow.isActive;
 
     await workflow.update({
       name: name ? name.trim() : workflow.name,
-      description: description !== undefined ? description : workflow.description,
       triggerType: triggerType || workflow.triggerType,
-      triggerConditions: triggerConditions !== undefined ? triggerConditions : workflow.triggerConditions,
+      conditions: conditions !== undefined ? conditions : triggerConditions !== undefined ? triggerConditions : workflow.conditions,
       actions: actions || workflow.actions,
-      status: status || workflow.status,
+      isActive: resolvedActive,
     });
 
     return res.status(200).json({
       success: true,
       message: 'Workflow updated successfully.',
-      data: workflow,
+      data: serializeWorkflow(workflow),
     });
   } catch (error: any) {
     console.error('[Update Workflow Error]:', error);
@@ -122,7 +157,7 @@ export const getWorkflowLogs = async (_req: AuthRequest, res: Response): Promise
       order: [['executedAt', 'DESC']],
       include: [{ model: db.AutomationWorkflow, as: 'workflow', attributes: ['id', 'name', 'triggerType'] }],
     });
-    return res.status(200).json({ success: true, data: logs });
+    return res.status(200).json({ success: true, data: logs.map(serializeWorkflowLog) });
   } catch (error: any) {
     console.error('[Get Workflow Logs Error]:', error);
     return res.status(500).json({ success: false, message: error.message });
