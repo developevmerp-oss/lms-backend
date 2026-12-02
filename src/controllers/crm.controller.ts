@@ -11,6 +11,7 @@ import {
   syncWebinarRegistrationsToCrm,
   calculateCrmStats,
 } from '../services/crm.service';
+import { dispatchWorkflowEvent } from '../services/workflowEngine.service';
 
 const ALLOWED_STAGES = [
   'new',
@@ -319,6 +320,17 @@ export const createLead = async (req: AuthRequest, res: Response): Promise<any> 
       `Manual lead entry created via Admin CRM${notes ? `: "${notes}"` : ''}`,
       { id: req.user!.id, name: 'Admin' }
     );
+
+    dispatchWorkflowEvent({
+      eventType: 'NEW_LEAD',
+      payload: {
+        leadId: lead.id,
+        studentName: lead.fullName,
+        studentEmail: lead.email || undefined,
+        studentPhone: lead.phone || undefined,
+        courseName: lead.interestedCourseOrTier || 'Resin Art Masterclass',
+      },
+    }).catch(() => {});
 
     return res.status(201).json({
       success: true,
