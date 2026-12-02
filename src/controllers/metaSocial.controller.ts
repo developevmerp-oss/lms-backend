@@ -16,7 +16,9 @@ import {
   recordMetaFeedWebhookEvent,
   getRecentMetaFeedEvents,
   updateFacebookPost,
+  updateInstagramPostComments,
   deleteFacebookPost,
+  deleteInstagramPost,
 } from '../services/metaSocial.service';
 import { encryptSecret, decryptSecret, isEncrypted } from '../utils/crypto.util';
 import { verifyMetaWebhookSignature } from '../utils/whatsAppCanonical.util';
@@ -502,37 +504,175 @@ export const getMetaFeedEvents = async (req: AuthRequest, res: Response): Promis
   }
 };
 
+async function deleteInstagramPostWithFallback(
+  postId: string,
+  primaryToken: string
+): Promise<{ success: boolean; error?: string }> {
+  const first = await deleteInstagramPost(postId, primaryToken);
+  if (first.success) return first;
+
+  const sysToken = process.env.META_SYSTEM_USER_TOKEN || '';
+  if (sysToken && sysToken !== primaryToken) {
+    const second = await deleteInstagramPost(postId, sysToken);
+    if (second.success) return second;
+  }
+  return first;
+}
+
 /**
  * PUT /api/meta-social/posts/:postId
- * Edits caption/message on a published Facebook Page post
+ * Edits an existing Facebook/Instagram post (in-place caption/settings or safe republish + replace)
  */
 export const editSocialPost = async (req: AuthRequest, res: Response): Promise<any> => {
   try {
     const postId = String(req.params.postId || '').trim();
-    const { platform, message, connectionId } = req.body;
+    const {
+      platform: rawPlatform,
+      mode: rawMode,
+      message,
+      imageUrl,
+      link,
+      deletePrevious,
+      commentEnabled,
+      connectionId,
+    } = req.body;
+
+    const platform = rawPlatform === 'instagram' ? 'instagram' : 'facebook';
     const text = String(message || '').trim();
+    const mediaUrl = String(imageUrl || '').trim();
+    const linkUrl = String(link || '').trim();
+    const mode = rawMode === 'republish' || rawMode === 'comment_toggle' ? rawMode : 'caption';
 
-    if (!postId || !text) {
-      return res.status(400).json({ success: false, message: 'postId and updated message are required.' });
-    }
-    if (platform === 'instagram') {
-      return res.status(400).json({
-        success: false,
-        message: 'Meta Instagram Graph API does not allow editing captions of already-published Instagram posts. Please edit directly in Instagram or use "Repost / Edit Copy".',
-      });
+    if (!postId) {
+      return res.status(400).json({ success: false, message: 'postId is required.' });
     }
 
-    const { pageAccessToken } = await resolveSocialCredentials(connectionId ? String(connectionId) : undefined);
+    const { pageAccessToken, accountId, igUserId } = await resolveSocialCredentials(
+      connectionId ? String(connectionId) : undefined
+    );
     if (!pageAccessToken) {
       return res.status(400).json({ success: false, message: 'Meta Page Access Token is not configured.' });
     }
 
-    const result = await updateFacebookPost(postId, text, pageAccessToken);
-    if (!result.success) {
-      return res.status(502).json({ success: false, message: result.error || 'Failed to update post.' });
+    // 1. Instagram native comment toggle (in-place)
+    if (platform === 'instagram' && mode === 'comment_toggle') {
+      const toggleRes = await updateInstagramPostComments(postId, Boolean(commentEnabled), pageAccessToken);
+      if (!toggleRes.success) {
+        return res.status(502).json({ success: false, message: toggleRes.error || 'Failed to update Instagram comments setting.' });
+      }
+      return res.status(200).json({
+        success: true,
+        mode: 'comment_toggle',
+        message: commentEnabled ? 'Comments enabled on Instagram post!' : 'Comments disabled on Instagram post!',
+      });
     }
 
-    return res.status(200).json({ success: true, message: 'Facebook Page post updated successfully!' });
+    if (!text) {
+      return res.status(400).json({ success: false, message: 'Updated post caption/message is required.' });
+    }
+
+    // 2. Facebook native in-place caption edit
+    if (platform === 'facebook' && mode === 'caption') {
+      const result = await updateFacebookPost(postId, text, pageAccessToken);
+      if (!result.success) {
+        return res.status(502).json({ success: false, message: result.error || 'Failed to update post.' });
+      }
+      return res.status(200).json({
+        success: true,
+        mode: 'caption',
+        message: 'Facebook Page post caption updated successfully!',
+      });
+    }
+
+    // 3. Republish updated post (text + media/link) and optionally delete previous post
+    if (platform === 'instagram') {
+      if (!igUserId) {
+        return res.status(400).json({ success: false, message: 'No linked Instagram Business Account found.' });
+      }
+      if (!mediaUrl) {
+        return res.status(400).json({
+          success: false,
+          message: 'Instagram requires an image or video URL to publish an updated post.',
+        });
+      }
+
+      const publishResult = await publishInstagramPost(igUserId, pageAccessToken, {
+        caption: text,
+        imageUrl: mediaUrl,
+      });
+
+      if (!publishResult.success) {
+        return res.status(502).json({
+          success: false,
+          message: publishResult.error || 'Failed to publish updated Instagram post. Original post was not modified.',
+        });
+      }
+
+      let previousDeleted = false;
+      let deleteWarning: string | undefined;
+      if (deletePrevious !== false) {
+        const delResult = await deleteInstagramPostWithFallback(postId, pageAccessToken);
+        previousDeleted = delResult.success;
+        if (!delResult.success) {
+          deleteWarning = delResult.error;
+        }
+      }
+
+      return res.status(200).json({
+        success: true,
+        mode: 'republish',
+        newPostId: publishResult.postId,
+        permalink: publishResult.permalink,
+        previousDeleted,
+        deleteWarning,
+        message: previousDeleted
+          ? 'Updated Instagram post published and previous post removed!'
+          : deletePrevious === false
+          ? 'Updated Instagram post published as a new copy!'
+          : `Updated Instagram post published! Meta blocked auto-deleting the old post (${deleteWarning || 'permission restriction'}) — please delete the old post inside Instagram if needed.`,
+      });
+    }
+
+    // Facebook republish (caption + media/link)
+    if (!accountId) {
+      return res.status(400).json({ success: false, message: 'No connected Facebook Page ID found.' });
+    }
+
+    const fbPublish = await publishFacebookPost(accountId, pageAccessToken, {
+      message: text,
+      imageUrl: mediaUrl || undefined,
+      link: linkUrl || undefined,
+    });
+
+    if (!fbPublish.success) {
+      return res.status(502).json({
+        success: false,
+        message: fbPublish.error || 'Failed to publish updated Facebook post. Original post was not deleted.',
+      });
+    }
+
+    let previousDeleted = false;
+    let deleteWarning: string | undefined;
+    if (deletePrevious !== false) {
+      const delResult = await deleteFacebookPost(postId, pageAccessToken);
+      previousDeleted = delResult.success;
+      if (!delResult.success) {
+        deleteWarning = delResult.error;
+      }
+    }
+
+    return res.status(200).json({
+      success: true,
+      mode: 'republish',
+      newPostId: fbPublish.postId,
+      previousDeleted,
+      deleteWarning,
+      message: previousDeleted
+        ? 'Updated Facebook post published and previous post removed!'
+        : deletePrevious === false
+        ? 'Updated Facebook post published as a new copy!'
+        : `Updated Facebook post published! Could not delete previous post (${deleteWarning || 'Meta error'}).`,
+    });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
   }
@@ -540,27 +680,32 @@ export const editSocialPost = async (req: AuthRequest, res: Response): Promise<a
 
 /**
  * DELETE /api/meta-social/posts/:postId
- * Deletes a published Facebook Page post
+ * Deletes a published Facebook Page post or Instagram Business media post
  */
 export const deleteSocialPost = async (req: AuthRequest, res: Response): Promise<any> => {
   try {
     const postId = String(req.params.postId || '').trim();
-    const platform = String(req.query.platform || 'facebook');
+    const platform = req.query.platform === 'instagram' ? 'instagram' : 'facebook';
     const connectionId = req.query.connectionId ? String(req.query.connectionId) : undefined;
 
     if (!postId) {
       return res.status(400).json({ success: false, message: 'postId is required.' });
     }
-    if (platform === 'instagram') {
-      return res.status(400).json({
-        success: false,
-        message: 'Meta Instagram Graph API does not permit deleting published Instagram posts from external apps. Please delete directly inside Instagram.',
-      });
-    }
 
     const { pageAccessToken } = await resolveSocialCredentials(connectionId);
     if (!pageAccessToken) {
       return res.status(400).json({ success: false, message: 'Meta Page Access Token is not configured.' });
+    }
+
+    if (platform === 'instagram') {
+      const result = await deleteInstagramPostWithFallback(postId, pageAccessToken);
+      if (!result.success) {
+        return res.status(502).json({
+          success: false,
+          message: `${result.error || 'Failed to delete Instagram post.'} (Note: Deleting Instagram posts via API requires the "instagram_manage_contents" permission on your Meta App; otherwise delete directly in Instagram.)`,
+        });
+      }
+      return res.status(200).json({ success: true, message: 'Instagram post deleted successfully!' });
     }
 
     const result = await deleteFacebookPost(postId, pageAccessToken);

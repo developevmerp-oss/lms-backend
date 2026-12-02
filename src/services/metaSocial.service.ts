@@ -399,6 +399,7 @@ export interface SocialFeedPost {
   platform: 'facebook' | 'instagram';
   message: string;
   imageUrl: string | null;
+  mediaUrl?: string | null;
   permalink: string | null;
   createdAt: string;
   likesCount: number;
@@ -473,6 +474,7 @@ export async function fetchSocialPostsFeed(
           platform: 'facebook',
           message: p.message || p.story || '(Shared post)',
           imageUrl: p.full_picture || null,
+          mediaUrl: p.full_picture || null,
           permalink: p.permalink_url || null,
           createdAt: p.created_time || new Date().toISOString(),
           likesCount: p.reactions?.summary?.total_count || 0,
@@ -495,6 +497,7 @@ export async function fetchSocialPostsFeed(
           platform: 'instagram',
           message: m.caption || '(Instagram media)',
           imageUrl: m.thumbnail_url || m.media_url || null,
+          mediaUrl: m.media_url || m.thumbnail_url || null,
           permalink: m.permalink || null,
           createdAt: m.timestamp || new Date().toISOString(),
           likesCount: m.like_count || 0,
@@ -816,25 +819,67 @@ export async function updateFacebookPost(
 }
 
 /**
+ * Enable or disable commenting on an existing Instagram Business media post
+ */
+export async function updateInstagramPostComments(
+  postId: string,
+  commentEnabled: boolean,
+  accessToken: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const url = `${getInstagramApiBaseUrl()}/${encodeURIComponent(postId)}?comment_enabled=${commentEnabled ? 'true' : 'false'}&access_token=${encodeURIComponent(accessToken)}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      signal: AbortSignal.timeout(10000),
+    });
+    const data: any = await res.json();
+    if (!res.ok || data.error) {
+      return { success: false, error: data.error?.message || 'Failed to update Instagram post comment setting' };
+    }
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'Network error updating Instagram post' };
+  }
+}
+
+async function deleteMetaNode(
+  url: string,
+  fallbackError: string
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const res = await fetch(url, {
+      method: 'DELETE',
+      signal: AbortSignal.timeout(10000),
+    });
+    const data: any = await res.json();
+    if (!res.ok || data.error || data.success === false) {
+      return { success: false, error: data.error?.message || fallbackError };
+    }
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || fallbackError };
+  }
+}
+
+/**
  * Delete a published Facebook Page post
  */
 export async function deleteFacebookPost(
   postId: string,
   pageAccessToken: string
 ): Promise<{ success: boolean; error?: string }> {
-  try {
-    const url = `${getGraphApiBaseUrl()}/${encodeURIComponent(postId)}?access_token=${encodeURIComponent(pageAccessToken)}`;
-    const res = await fetch(url, {
-      method: 'DELETE',
-      signal: AbortSignal.timeout(10000),
-    });
-    const data: any = await res.json();
-    if (!res.ok || data.error) {
-      return { success: false, error: data.error?.message || 'Failed to delete Facebook post' };
-    }
-    return { success: true };
-  } catch (err: any) {
-    return { success: false, error: err?.message || 'Network error deleting Facebook post' };
-  }
+  const url = `${getGraphApiBaseUrl()}/${encodeURIComponent(postId)}?access_token=${encodeURIComponent(pageAccessToken)}`;
+  return deleteMetaNode(url, 'Failed to delete Facebook post');
+}
+
+/**
+ * Delete a published Instagram Business media post
+ */
+export async function deleteInstagramPost(
+  postId: string,
+  accessToken: string
+): Promise<{ success: boolean; error?: string }> {
+  const url = `${getInstagramApiBaseUrl()}/${encodeURIComponent(postId)}?access_token=${encodeURIComponent(accessToken)}`;
+  return deleteMetaNode(url, 'Failed to delete Instagram post');
 }
 
