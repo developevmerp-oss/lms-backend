@@ -10,6 +10,11 @@ import {
   publishSocialPost,
   getSocialInsights,
   getSocialFeed,
+  getPostComments,
+  replyToSocialComment,
+  getMetaFeedEvents,
+  editSocialPost,
+  deleteSocialPost,
   testConnection,
   getConnectionPreflight,
 } from '../controllers/metaSocial.controller';
@@ -31,12 +36,17 @@ router.get('/preflight', authenticate, requireAdmin, getConnectionPreflight);
 // Managed Pages & Instagram Accounts discovery
 router.get('/pages', authenticate, requireAdmin, getManagedPages);
 
-// Social Media Publishing (Facebook Page / Instagram Business)
+// Social Media Publishing, Edit, Delete & Feed
 router.post('/publish-post', authenticate, requireAdmin, publishSocialPost);
+router.put('/posts/:postId', authenticate, requireAdmin, editSocialPost);
+router.delete('/posts/:postId', authenticate, requireAdmin, deleteSocialPost);
 
-// Social Engagement Insights & Live Posts Feed
+// Social Engagement Insights, Live Posts Feed, Comments & Webhook Feed Events
 router.get('/insights', authenticate, requireAdmin, getSocialInsights);
 router.get('/posts', authenticate, requireAdmin, getSocialFeed);
+router.get('/comments', authenticate, requireAdmin, getPostComments);
+router.post('/comments/reply', authenticate, requireAdmin, replyToSocialComment);
+router.get('/feed-events', authenticate, requireAdmin, getMetaFeedEvents);
 
 // Token Health & Debugging
 router.post('/test-connection', authenticate, requireAdmin, testConnection);

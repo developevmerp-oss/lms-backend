@@ -11,6 +11,12 @@ import {
   fetchSocialPostsFeed,
   testMetaToken,
   resolveInstagramBusinessAccountId,
+  fetchPostComments,
+  replyToPostComment,
+  recordMetaFeedWebhookEvent,
+  getRecentMetaFeedEvents,
+  updateFacebookPost,
+  deleteFacebookPost,
 } from '../services/metaSocial.service';
 import { encryptSecret, decryptSecret, isEncrypted } from '../utils/crypto.util';
 import { verifyMetaWebhookSignature } from '../utils/whatsAppCanonical.util';
@@ -127,6 +133,8 @@ export const handleMetaWebhook = async (req: Request, res: Response): Promise<an
                 );
               }
             }
+          } else if (change.field === 'feed' && change.value) {
+            await recordMetaFeedWebhookEvent(pageId, change.value);
           }
         }
       }
@@ -409,6 +417,158 @@ export const getSocialFeed = async (req: AuthRequest, res: Response): Promise<an
 
     const feed = await fetchSocialPostsFeed(accountId, pageAccessToken, igUserId, parsedLimit);
     return res.status(200).json({ success: true, isConfigured: true, data: feed });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * GET /api/meta-social/comments?platform=facebook|instagram&postId=...
+ * Fetches comments & replies for a Facebook or Instagram post
+ */
+export const getPostComments = async (req: AuthRequest, res: Response): Promise<any> => {
+  try {
+    const platform = req.query.platform === 'instagram' ? 'instagram' : req.query.platform === 'facebook' ? 'facebook' : null;
+    const postId = String(req.query.postId || '').trim();
+    const connectionId = req.query.connectionId ? String(req.query.connectionId) : undefined;
+
+    if (!platform || !postId) {
+      return res.status(400).json({ success: false, message: 'Valid platform (facebook/instagram) and postId are required.' });
+    }
+
+    const { pageAccessToken } = await resolveSocialCredentials(connectionId);
+    if (!pageAccessToken) {
+      return res.status(400).json({ success: false, message: 'Meta Page Access Token is not configured.' });
+    }
+
+    const result = await fetchPostComments(platform, postId, pageAccessToken);
+    if (!result.success) {
+      return res.status(502).json({ success: false, message: result.error, comments: [] });
+    }
+
+    return res.status(200).json({ success: true, comments: result.comments });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * POST /api/meta-social/comments/reply
+ * Posts a reply to a Facebook/Instagram comment or adds a comment on a post
+ */
+export const replyToSocialComment = async (req: AuthRequest, res: Response): Promise<any> => {
+  try {
+    const { platform, targetId, message, mode, connectionId } = req.body;
+    const validPlatform = platform === 'instagram' ? 'instagram' : platform === 'facebook' ? 'facebook' : null;
+    const replyText = String(message || '').trim();
+    const cleanTargetId = String(targetId || '').trim();
+    const replyMode = mode === 'post' ? 'post' : 'comment';
+
+    if (!validPlatform || !cleanTargetId || !replyText) {
+      return res.status(400).json({ success: false, message: 'platform, targetId, and message are required.' });
+    }
+
+    const { pageAccessToken } = await resolveSocialCredentials(connectionId ? String(connectionId) : undefined);
+    if (!pageAccessToken) {
+      return res.status(400).json({ success: false, message: 'Meta Page Access Token is not configured.' });
+    }
+
+    const result = await replyToPostComment(validPlatform, cleanTargetId, replyText, pageAccessToken, replyMode);
+    if (!result.success) {
+      return res.status(502).json({ success: false, message: result.error || 'Failed to publish comment reply.' });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: 'Reply published successfully!',
+      commentId: result.commentId,
+    });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * GET /api/meta-social/feed-events
+ * Lists recent Page feed webhook events received from Meta
+ */
+export const getMetaFeedEvents = async (req: AuthRequest, res: Response): Promise<any> => {
+  try {
+    const limit = Math.min(Math.max(parseInt(String(req.query.limit || '15'), 10) || 15, 1), 50);
+    const events = await getRecentMetaFeedEvents(limit);
+    return res.status(200).json({ success: true, data: events });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * PUT /api/meta-social/posts/:postId
+ * Edits caption/message on a published Facebook Page post
+ */
+export const editSocialPost = async (req: AuthRequest, res: Response): Promise<any> => {
+  try {
+    const postId = String(req.params.postId || '').trim();
+    const { platform, message, connectionId } = req.body;
+    const text = String(message || '').trim();
+
+    if (!postId || !text) {
+      return res.status(400).json({ success: false, message: 'postId and updated message are required.' });
+    }
+    if (platform === 'instagram') {
+      return res.status(400).json({
+        success: false,
+        message: 'Meta Instagram Graph API does not allow editing captions of already-published Instagram posts. Please edit directly in Instagram or use "Repost / Edit Copy".',
+      });
+    }
+
+    const { pageAccessToken } = await resolveSocialCredentials(connectionId ? String(connectionId) : undefined);
+    if (!pageAccessToken) {
+      return res.status(400).json({ success: false, message: 'Meta Page Access Token is not configured.' });
+    }
+
+    const result = await updateFacebookPost(postId, text, pageAccessToken);
+    if (!result.success) {
+      return res.status(502).json({ success: false, message: result.error || 'Failed to update post.' });
+    }
+
+    return res.status(200).json({ success: true, message: 'Facebook Page post updated successfully!' });
+  } catch (error: any) {
+    return res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+/**
+ * DELETE /api/meta-social/posts/:postId
+ * Deletes a published Facebook Page post
+ */
+export const deleteSocialPost = async (req: AuthRequest, res: Response): Promise<any> => {
+  try {
+    const postId = String(req.params.postId || '').trim();
+    const platform = String(req.query.platform || 'facebook');
+    const connectionId = req.query.connectionId ? String(req.query.connectionId) : undefined;
+
+    if (!postId) {
+      return res.status(400).json({ success: false, message: 'postId is required.' });
+    }
+    if (platform === 'instagram') {
+      return res.status(400).json({
+        success: false,
+        message: 'Meta Instagram Graph API does not permit deleting published Instagram posts from external apps. Please delete directly inside Instagram.',
+      });
+    }
+
+    const { pageAccessToken } = await resolveSocialCredentials(connectionId);
+    if (!pageAccessToken) {
+      return res.status(400).json({ success: false, message: 'Meta Page Access Token is not configured.' });
+    }
+
+    const result = await deleteFacebookPost(postId, pageAccessToken);
+    if (!result.success) {
+      return res.status(502).json({ success: false, message: result.error || 'Failed to delete post.' });
+    }
+
+    return res.status(200).json({ success: true, message: 'Facebook Page post deleted successfully!' });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
   }

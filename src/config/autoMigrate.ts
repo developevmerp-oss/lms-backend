@@ -557,6 +557,23 @@ export const runAutoMigrations = async (sequelize: Sequelize) => {
     );`,
     `CREATE INDEX IF NOT EXISTS "idx_social_connections_platform" ON "SocialAccountConnections" ("platform", "status");`,
 
+    // --- META PAGE FEED WEBHOOK EVENTS ---
+    `CREATE TABLE IF NOT EXISTS "MetaFeedEvents" (
+      "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      "pageId" VARCHAR(255) NOT NULL,
+      "item" VARCHAR(100) NOT NULL,
+      "verb" VARCHAR(50) NOT NULL,
+      "postId" VARCHAR(255),
+      "commentId" VARCHAR(255),
+      "parentId" VARCHAR(255),
+      "senderId" VARCHAR(255),
+      "senderName" VARCHAR(255),
+      "message" TEXT,
+      "rawPayload" JSONB DEFAULT '{}'::jsonb,
+      "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+    );`,
+    `CREATE INDEX IF NOT EXISTS "idx_meta_feed_events_created" ON "MetaFeedEvents" ("createdAt" DESC);`,
+
     // --- AUTOMATION WORKFLOW ENGINE TABLES ---
     `CREATE TABLE IF NOT EXISTS "AutomationWorkflows" (
       "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
