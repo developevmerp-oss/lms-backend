@@ -233,6 +233,12 @@ export const runAutoMigrations = async (sequelize: Sequelize) => {
 
     // --- MILESTONES TABLE ---
     `ALTER TABLE "Milestones" ADD COLUMN IF NOT EXISTS "description" TEXT;`,
+    `ALTER TABLE "Milestones" ADD COLUMN IF NOT EXISTS "order" INTEGER DEFAULT 0;`,
+    `ALTER TABLE "Milestones" ADD COLUMN IF NOT EXISTS "completedAt" TIMESTAMP WITH TIME ZONE;`,
+
+    // --- SALES RECORDS TABLE ---
+    `ALTER TABLE "SalesRecords" ADD COLUMN IF NOT EXISTS "imageUrl" TEXT;`,
+    `ALTER TABLE "SalesRecords" ADD COLUMN IF NOT EXISTS "status" VARCHAR(30) DEFAULT 'pending';`,
 
     // --- PERFORMANCE INDEXES ---
     `CREATE INDEX IF NOT EXISTS "idx_users_email" ON "Users" ("email");`,
