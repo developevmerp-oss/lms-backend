@@ -5,7 +5,7 @@ import { AuthRequest } from '../middleware/auth.middleware';
 import { processStudentStreakAndWeekStatus } from '../utils/streakHelper';
 import { canEarnXp } from '../utils/xpHelper';
 
-const { User, Course, Submission, Skill, Badge, Portfolio, Milestone, SalesRecord, Notification } = db;
+const { User, Course, Submission, Skill, Badge, Portfolio, Milestone, SalesRecord, Notification, RewardRedemption } = db;
 
 
 // Turns a CommunityWin row into the JSON sent to the browser:
@@ -52,12 +52,13 @@ async function getLevelTiers() {
 
 export const getAdminStats = async (req: AuthRequest, res: Response): Promise<any> => {
   try {
-    const [totalStudents, activeCourses, pendingAssignments] = await Promise.all([
+    const [totalStudents, activeCourses, pendingAssignments, rewardsDistributed] = await Promise.all([
       User.count({ where: { role: 'student' } }),
       Course.count(),
       Submission.count({ where: { status: 'pending' } }),
+      RewardRedemption.count().catch(() => 0),
     ]);
-    res.status(200).json({ totalStudents, activeCourses, pendingAssignments, rewardsDistributed: 0 });
+    res.status(200).json({ totalStudents, activeCourses, pendingAssignments, rewardsDistributed });
   } catch (error) {
     console.error('Error fetching admin stats:', error);
     res.status(500).json({ message: 'Internal server error' });
