@@ -577,7 +577,7 @@ export async function handleInboundWhatsAppMessage(params: {
   const normalizedPhone = normalizePhoneNumber(params.rawPhone);
   if (!normalizedPhone || !params.inboundText.trim()) return;
 
-  const { leadId, userId } = await resolvePhoneEntities(normalizedPhone);
+  let { leadId, userId } = await resolvePhoneEntities(normalizedPhone);
 
   // Deduplicate webhook redeliveries by Meta messageId (wamid)
   if (params.messageId) {
@@ -587,6 +587,44 @@ export async function handleInboundWhatsAppMessage(params: {
     );
     if (existing) {
       return;
+    }
+  }
+
+  const upper = params.inboundText.trim().toUpperCase();
+  const isConsentKeyword = ['STOP', 'UNSUBSCRIBE', 'START', 'SUBSCRIBE', 'OPTIN'].includes(upper);
+
+  // Auto-create CRM Lead for brand-new inbound WhatsApp numbers so they show immediately in /admin/crm
+  if (!leadId && !isConsentKeyword) {
+    try {
+      const crmNorm = normalizeCrmPhone(normalizedPhone);
+      const displayName = (params.senderName || '').trim() || `WhatsApp ${normalizedPhone.slice(-4)}`;
+      const createdLead: any = await db.CrmLead.create({
+        fullName: displayName,
+        phone: normalizedPhone,
+        normalizedPhone: crmNorm,
+        source: 'whatsapp_inbound',
+        interestedCourseOrTier: 'WhatsApp Enquiry',
+        status: 'new',
+        priority: 'hot',
+        whatsappOptIn: true,
+        emailOptIn: false,
+        consentSource: 'whatsapp_inbound',
+        consentDate: new Date(),
+        convertedStudentId: userId || null,
+        notes: `Auto-created from inbound WhatsApp message: "${params.inboundText.trim().slice(0, 140)}"`,
+      });
+      if (createdLead?.id) {
+        leadId = createdLead.id;
+        logCrmActivity(
+          createdLead.id,
+          'notes_added',
+          'Lead Auto-Captured from WhatsApp',
+          `New WhatsApp enquiry received from ${normalizedPhone} (${displayName}).`,
+          null
+        ).catch(() => {});
+      }
+    } catch (leadErr: any) {
+      console.warn('[WhatsAppChat] Auto-create CRM lead skipped:', leadErr?.message);
     }
   }
 
@@ -615,8 +653,7 @@ export async function handleInboundWhatsAppMessage(params: {
   }
 
   // Do not run AI conversational reply on compliance keywords or when auto-reply is explicitly disabled
-  const upper = params.inboundText.trim().toUpperCase();
-  if (['STOP', 'UNSUBSCRIBE', 'START', 'SUBSCRIBE', 'OPTIN'].includes(upper)) {
+  if (isConsentKeyword) {
     return;
   }
   if (String(process.env.WHATSAPP_AI_AUTO_REPLY_ENABLED || 'true').toLowerCase() === 'false') {
@@ -663,5 +700,105 @@ export async function handleInboundWhatsAppMessage(params: {
     });
   } catch (err: any) {
     console.warn('[WhatsApp AI] Auto-reply failed safely:', err?.message);
+  }
+}
+
+/**
+ * Records outbound replies sent directly from mobile WhatsApp Business App (Coexistence smb_message_echoes)
+ */
+export async function handleCoexistenceEchoMessage(params: {
+  toPhone: string;
+  bodyText: string;
+  messageId?: string;
+}): Promise<void> {
+  const normalizedPhone = normalizePhoneNumber(params.toPhone);
+  if (!normalizedPhone || !params.bodyText.trim()) return;
+
+  if (params.messageId) {
+    const [existing]: any = await sequelize.query(
+      `SELECT "id" FROM "WhatsAppChatMessages" WHERE "wamid" = :wamid LIMIT 1;`,
+      { replacements: { wamid: params.messageId }, type: QueryTypes.SELECT }
+    );
+    if (existing) return;
+  }
+
+  const { leadId, userId } = await resolvePhoneEntities(normalizedPhone);
+  await recordWhatsAppChatMessage({
+    leadId,
+    userId,
+    phoneNumber: normalizedPhone,
+    direction: 'OUTBOUND',
+    senderType: 'ADMIN',
+    messageType: 'TEXT',
+    body: params.bodyText.trim(),
+    wamid: params.messageId || null,
+    status: 'SENT',
+    metadata: { source: 'whatsapp_business_app_echo' },
+  });
+}
+
+/**
+ * Lists recent WhatsApp conversations grouped by phoneNumber for Admin CRM Inbox
+ */
+export async function listWhatsAppConversations(limit = 50): Promise<any[]> {
+  try {
+    const safeLimit = Math.min(100, Math.max(5, Number(limit) || 50));
+    const rows: any[] = await sequelize.query(
+      `WITH ranked AS (
+         SELECT
+           m."id",
+           m."phoneNumber",
+           m."leadId",
+           m."direction",
+           m."senderType",
+           m."body",
+           m."status",
+           m."createdAt",
+           ROW_NUMBER() OVER (PARTITION BY m."phoneNumber" ORDER BY m."createdAt" DESC) AS rn,
+           MAX(CASE WHEN m."direction" = 'INBOUND' THEN m."createdAt" ELSE NULL END) OVER (PARTITION BY m."phoneNumber") AS "lastInboundAt",
+           COUNT(*) OVER (PARTITION BY m."phoneNumber") AS "messageCount"
+         FROM "WhatsAppChatMessages" m
+       )
+       SELECT
+         r."phoneNumber",
+         r."leadId",
+         r."direction" AS "lastDirection",
+         r."senderType" AS "lastSenderType",
+         r."body" AS "lastMessage",
+         r."status" AS "lastStatus",
+         r."createdAt" AS "lastMessageAt",
+         r."lastInboundAt",
+         r."messageCount",
+         l."fullName" AS "leadName",
+         l."status" AS "leadStatus",
+         c."status" AS "consentStatus"
+       FROM ranked r
+       LEFT JOIN "CrmLeads" l ON l."id" = r."leadId"
+       LEFT JOIN "WhatsAppConsentMaster" c ON c."phoneNumber" = r."phoneNumber"
+       WHERE r.rn = 1
+       ORDER BY r."createdAt" DESC
+       LIMIT :limit;`,
+      { replacements: { limit: safeLimit }, type: QueryTypes.SELECT }
+    );
+
+    return rows.map((row) => ({
+      phoneNumber: row.phoneNumber,
+      leadId: row.leadId || null,
+      leadName: row.leadName || `WhatsApp ${String(row.phoneNumber || '').slice(-4)}`,
+      leadStatus: row.leadStatus || null,
+      consentStatus: row.consentStatus || 'UNKNOWN',
+      lastDirection: row.lastDirection,
+      lastSenderType: row.lastSenderType,
+      lastMessage: row.lastMessage,
+      lastStatus: row.lastStatus,
+      lastMessageAt: row.lastMessageAt,
+      messageCount: parseInt(String(row.messageCount || '1'), 10),
+      windowOpen: Boolean(
+        row.lastInboundAt && Date.now() - new Date(row.lastInboundAt).getTime() <= 24 * 60 * 60 * 1000
+      ),
+    }));
+  } catch (err: any) {
+    console.warn('[WhatsAppChat] listWhatsAppConversations warning:', err?.message);
+    return [];
   }
 }
