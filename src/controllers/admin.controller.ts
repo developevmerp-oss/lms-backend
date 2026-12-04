@@ -87,22 +87,66 @@ export const getStudentsSummary = async (req: AuthRequest, res: Response): Promi
 // GET single student with full data
 export const getStudentById = async (req: AuthRequest, res: Response): Promise<any> => {
   try {
-    const { studentId } = req.params;
-    const student = await User.findByPk(studentId, {
-      include: [
-        { model: Skill, as: 'skills' },
-        { model: Badge, as: 'badges' },
-        { model: Portfolio, as: 'portfolios' },
-        { model: Milestone, as: 'milestones' },
-        { model: SalesRecord, as: 'salesRecords' },
-        { model: Course, as: 'courses' },
-      ]
+    const studentId = String(req.params.studentId || '').trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(studentId)) {
+      return res.status(400).json({ message: 'Invalid student ID format' });
+    }
+
+    const baseStudent = await User.findByPk(studentId, {
+      attributes: { exclude: ['password', 'resetPasswordOtp', 'resetPasswordExpires'] },
     });
-    if (!student) return res.status(404).json({ message: 'Student not found' });
-    return res.status(200).json(student);
-  } catch (error) {
+    if (!baseStudent) return res.status(404).json({ message: 'Student not found' });
+
+    const safeRelation = async <T>(label: string, fn: () => Promise<T>, fallback: T): Promise<T> => {
+      try {
+        return await fn();
+      } catch (err: any) {
+        console.warn(`[getStudentById] ${label} fallback:`, err?.message);
+        return fallback;
+      }
+    };
+
+    const [skills, withBadges, portfolios, milestones, salesRecords, withCourses] = await Promise.all([
+      safeRelation('skills', () => Skill.findOne({ where: { userId: studentId } }), null),
+      safeRelation(
+        'badges',
+        () => User.findByPk(studentId, { attributes: ['id'], include: [{ model: Badge, as: 'badges' }] }),
+        null
+      ),
+      safeRelation(
+        'portfolios',
+        () => Portfolio.findAll({ where: { userId: studentId }, order: [['createdAt', 'DESC']] }),
+        [] as any[]
+      ),
+      safeRelation(
+        'milestones',
+        () => Milestone.findAll({ where: { userId: studentId }, order: [['order', 'ASC'], ['createdAt', 'ASC']] }),
+        [] as any[]
+      ),
+      safeRelation(
+        'salesRecords',
+        () => SalesRecord.findAll({ where: { userId: studentId }, order: [['date', 'DESC'], ['createdAt', 'DESC']] }),
+        [] as any[]
+      ),
+      safeRelation(
+        'courses',
+        () => User.findByPk(studentId, { attributes: ['id'], include: [{ model: Course, as: 'courses' }] }),
+        null
+      ),
+    ]);
+
+    const plain: any = baseStudent.toJSON();
+    plain.skills = skills || null;
+    plain.badges = (withBadges as any)?.badges || [];
+    plain.portfolios = portfolios || [];
+    plain.milestones = milestones || [];
+    plain.salesRecords = salesRecords || [];
+    plain.courses = (withCourses as any)?.courses || [];
+
+    return res.status(200).json(plain);
+  } catch (error: any) {
     console.error('Error fetching student:', error);
-    return res.status(500).json({ message: 'Internal server error' });
+    return res.status(500).json({ message: 'Internal server error', error: error?.message });
   }
 };
 
