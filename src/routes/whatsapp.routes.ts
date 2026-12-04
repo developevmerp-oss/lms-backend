@@ -8,6 +8,9 @@ import {
   adminPlaceHold,
   adminReleaseHold,
   adminGetQueue,
+  adminGetChatThread,
+  adminSendChatReply,
+  adminGetTemplates,
 } from '../controllers/whatsAppAdmin.controller';
 import { authenticate, requireAdmin } from '../middleware/auth.middleware';
 
@@ -27,5 +30,8 @@ router.post('/admin/queue/resolve', authenticate, requireAdmin, adminForceResolv
 router.post('/admin/legal-hold/place', authenticate, requireAdmin, adminPlaceHold);
 router.post('/admin/legal-hold/release', authenticate, requireAdmin, adminReleaseHold);
 router.get('/admin/queue', authenticate, requireAdmin, adminGetQueue);
+router.get('/admin/thread', authenticate, requireAdmin, adminGetChatThread);
+router.post('/admin/reply', authenticate, requireAdmin, adminSendChatReply);
+router.get('/admin/templates', authenticate, requireAdmin, adminGetTemplates);
 
 export default router;

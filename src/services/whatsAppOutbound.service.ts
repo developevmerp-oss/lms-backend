@@ -2,6 +2,7 @@ import { sequelize } from '../config/database';
 import { QueryTypes } from 'sequelize';
 import { reconcileInboundTelemetry } from './whatsAppTelemetry.service';
 import { getWhatsAppApiBaseUrl } from '../config/metaApiVersions';
+import { logUsageEvent } from './usageCost.service';
 
 export interface EnqueueWhatsAppParams {
   userId?: string;
@@ -20,6 +21,8 @@ export interface SendNotificationParams {
   templateLanguage?: string;
   text?: string;
   parameters?: any;
+  skipChatRecord?: boolean;
+  senderType?: 'ADMIN' | 'AI_BOT' | 'SYSTEM';
 }
 
 /**
@@ -195,6 +198,19 @@ export async function dispatchPendingQueueItem(queueId: string): Promise<any> {
 
       if (response.ok && data.messages && data.messages[0]?.id) {
         const wamid = data.messages[0].id;
+        logUsageEvent({
+          integrationName: 'whatsapp',
+          eventType: isCustomText ? 'outbound_service_reply' : 'outbound_template',
+          unitsUsed: 1,
+          costInr: isCustomText ? 0 : 0.78,
+          metadata: { queueId, wamid, templateName: queue.templateName },
+        }).catch(() => {});
+
+        sequelize.query(
+          `UPDATE "WhatsAppChatMessages" SET "status" = 'SENT', "wamid" = :wamid WHERE "queueId" = :queueId;`,
+          { replacements: { queueId, wamid }, type: QueryTypes.UPDATE }
+        ).catch(() => {});
+
         // Reconcile immediate HTTP 200 success
         return await reconcileInboundTelemetry(queueId, wamid, 'HTTP_200', attemptId);
       } else {
@@ -209,6 +225,10 @@ export async function dispatchPendingQueueItem(queueId: string): Promise<any> {
            WHERE "id" = :queueId AND "status" = 'SUBMITTED';`,
           { replacements: { queueId, errMsg }, type: QueryTypes.UPDATE }
         );
+        sequelize.query(
+          `UPDATE "WhatsAppChatMessages" SET "status" = 'FAILED' WHERE "queueId" = :queueId;`,
+          { replacements: { queueId }, type: QueryTypes.UPDATE }
+        ).catch(() => {});
         console.warn('⚠️ [Meta API Error]:', data.error?.message || errMsg);
         return { success: false, error: data.error };
       }
@@ -271,6 +291,26 @@ export async function sendWhatsAppNotification(
     });
 
     if (queueId) {
+      if (!params.skipChatRecord) {
+        const chatBody = params.text || `[Template: ${templateName}]`;
+        import('./whatsAppChat.service')
+          .then((m) =>
+            m.recordWhatsAppChatMessage({
+              leadId: params.leadId || null,
+              userId: params.userId || null,
+              phoneNumber: normalizedPhone,
+              direction: 'OUTBOUND',
+              senderType: params.senderType || 'SYSTEM',
+              messageType: params.text ? 'TEXT' : 'TEMPLATE',
+              templateName,
+              body: chatBody,
+              queueId,
+              status: 'QUEUED',
+            })
+          )
+          .catch(() => {});
+      }
+
       // Trigger dispatch asynchronously without blocking calling process
       dispatchPendingQueueItem(queueId).catch((err) => {
         console.warn('⚠️ [WhatsApp Outbound Dispatch Note]:', err?.message);

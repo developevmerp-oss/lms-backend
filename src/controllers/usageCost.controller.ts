@@ -1,6 +1,7 @@
 import { Response } from 'express';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { getUsageSummary, logUsageEvent } from '../services/usageCost.service';
+import { getGoogleAdsConfig } from '../services/adsReporting.service';
 import db from '../models';
 import { sequelize } from '../config/database';
 import { META_API_VERSIONS } from '../config/metaApiVersions';
@@ -23,12 +24,8 @@ export const getIntegrationHealthStatus = async (_req: AuthRequest, res: Respons
       process.env.META_AD_ACCOUNT_ID &&
       (process.env.META_MARKETING_ACCESS_TOKEN || process.env.META_SYSTEM_USER_TOKEN)
     );
-    const hasGoogleAds = Boolean(
-      process.env.GOOGLE_ADS_DEVELOPER_TOKEN &&
-      process.env.GOOGLE_ADS_CLIENT_ID &&
-      process.env.GOOGLE_ADS_REFRESH_TOKEN &&
-      process.env.GOOGLE_ADS_CUSTOMER_ID
-    );
+    const googleAdsCfg = getGoogleAdsConfig();
+    const hasGoogleAds = googleAdsCfg.configured;
     const hasMetaWebhook = Boolean(process.env.META_APP_SECRET);
 
     let leadCount = 0;
@@ -83,7 +80,19 @@ export const getIntegrationHealthStatus = async (_req: AuthRequest, res: Respons
       },
       google_ads: {
         status: hasGoogleAds ? 'Connected' : 'Configuration Required',
-        note: 'Developer Token & OAuth credentials required for live sync',
+        apiVersion: process.env.GOOGLE_ADS_API_VERSION || 'v26',
+        developerTokenConfigured: Boolean(process.env.GOOGLE_ADS_DEVELOPER_TOKEN),
+        oauthConfigured: Boolean(
+          process.env.GOOGLE_ADS_CLIENT_ID &&
+          process.env.GOOGLE_ADS_CLIENT_SECRET &&
+          process.env.GOOGLE_ADS_REFRESH_TOKEN
+        ),
+        customerIdConfigured: Boolean(process.env.GOOGLE_ADS_CUSTOMER_ID),
+        loginCustomerIdConfigured: Boolean(process.env.GOOGLE_ADS_LOGIN_CUSTOMER_ID),
+        missingFields: googleAdsCfg.missingFields,
+        note: hasGoogleAds
+          ? 'Live Google Ads REST API v26 reporting enabled'
+          : `Missing: ${googleAdsCfg.missingFields.join(', ')}`,
       },
       system_health: {
         lastSync: new Date().toISOString(),
