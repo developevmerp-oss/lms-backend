@@ -6,6 +6,7 @@ import Chapter from './chapter';
 import Assignment from './assignment';
 import Submission from './submission';
 import Reward from './reward';
+import RewardRedemption from './rewardRedemption';
 import Certificate from './certificate';
 
 // New Gamification & Tracking Models
@@ -59,6 +60,7 @@ db.Chapter = Chapter;
 db.Assignment = Assignment;
 db.Submission = Submission;
 db.Reward = Reward;
+db.RewardRedemption = RewardRedemption;
 db.Certificate = Certificate;
 
 db.Skill = Skill;
@@ -122,6 +124,13 @@ PaymentTransaction.belongsTo(User, { foreignKey: 'userId', as: 'user' });
 
 User.hasMany(Notification, { foreignKey: 'userId', as: 'notifications' });
 Notification.belongsTo(User, { foreignKey: 'userId', as: 'user' });
+
+// Reward Redemptions
+User.hasMany(RewardRedemption, { foreignKey: 'userId', as: 'rewardRedemptions' });
+RewardRedemption.belongsTo(User, { foreignKey: 'userId', as: 'student' });
+
+Reward.hasMany(RewardRedemption, { foreignKey: 'rewardId', as: 'redemptions' });
+RewardRedemption.belongsTo(Reward, { foreignKey: 'rewardId', as: 'reward' });
 
 // Student Installment Plans
 User.hasMany(StudentInstallmentPlan, { foreignKey: 'userId', as: 'installmentPlans' });
