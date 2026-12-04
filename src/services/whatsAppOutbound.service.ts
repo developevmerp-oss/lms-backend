@@ -23,6 +23,8 @@ export interface SendNotificationParams {
   parameters?: any;
   skipChatRecord?: boolean;
   senderType?: 'ADMIN' | 'AI_BOT' | 'SYSTEM';
+  chatBody?: string;
+  chatMetadata?: any;
 }
 
 /**
@@ -292,23 +294,25 @@ export async function sendWhatsAppNotification(
 
     if (queueId) {
       if (!params.skipChatRecord) {
-        const chatBody = params.text || `[Template: ${templateName}]`;
-        import('./whatsAppChat.service')
-          .then((m) =>
-            m.recordWhatsAppChatMessage({
-              leadId: params.leadId || null,
-              userId: params.userId || null,
-              phoneNumber: normalizedPhone,
-              direction: 'OUTBOUND',
-              senderType: params.senderType || 'SYSTEM',
-              messageType: params.text ? 'TEXT' : 'TEMPLATE',
-              templateName,
-              body: chatBody,
-              queueId,
-              status: 'QUEUED',
-            })
-          )
-          .catch(() => {});
+        const chatBody = params.chatBody || params.text || `[Template: ${templateName}]`;
+        try {
+          const chatMod = await import('./whatsAppChat.service');
+          await chatMod.recordWhatsAppChatMessage({
+            leadId: params.leadId || null,
+            userId: params.userId || null,
+            phoneNumber: normalizedPhone,
+            direction: 'OUTBOUND',
+            senderType: params.senderType || 'SYSTEM',
+            messageType: params.text ? 'TEXT' : 'TEMPLATE',
+            templateName,
+            body: chatBody,
+            queueId,
+            status: 'QUEUED',
+            metadata: params.chatMetadata || {},
+          });
+        } catch {
+          // Non-blocking chat persistence
+        }
       }
 
       // Trigger dispatch asynchronously without blocking calling process

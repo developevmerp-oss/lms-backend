@@ -2,7 +2,7 @@ import { Op, QueryTypes } from 'sequelize';
 import db from '../models';
 import { sequelize } from '../config/database';
 import { sendWhatsAppNotification, normalizePhoneNumber } from './whatsAppOutbound.service';
-import { logCrmActivity, normalizePhone as normalizeCrmPhone } from './crm.service';
+import { logCrmActivity, normalizeEmail, normalizePhone as normalizeCrmPhone } from './crm.service';
 import { logGeminiUsageSafe } from './usageCost.service';
 import { getWhatsAppApiBaseUrl } from '../config/metaApiVersions';
 
@@ -331,32 +331,19 @@ export async function sendAdminWhatsAppReply(params: {
       templateName: tplName,
       templateLanguage: tplLang,
       parameters: components.length > 0 ? { components } : {},
-      skipChatRecord: true,
       senderType: 'ADMIN',
+      chatBody: summaryText,
+      chatMetadata: { sentByAdminId: params.adminId, sentByAdminName: params.adminName || 'Admin', bodyParams: paramValues },
     });
 
-    if (res.success) {
-      await recordWhatsAppChatMessage({
+    if (res.success && leadId) {
+      logCrmActivity(
         leadId,
-        phoneNumber: normalizedPhone,
-        direction: 'OUTBOUND',
-        senderType: 'ADMIN',
-        messageType: 'TEMPLATE',
-        templateName: tplName,
-        body: summaryText,
-        queueId: res.queueId || null,
-        status: 'QUEUED',
-        metadata: { sentByAdminId: params.adminId, sentByAdminName: params.adminName || 'Admin', bodyParams: paramValues },
-      });
-      if (leadId) {
-        logCrmActivity(
-          leadId,
-          'whatsapp_sent',
-          `WhatsApp Template Sent (${tplName})`,
-          `Admin ${params.adminName || 'Staff'} sent template "${tplName}" to ${normalizedPhone}.`,
-          { id: params.adminId, name: params.adminName || 'Admin' }
-        ).catch(() => {});
-      }
+        'whatsapp_sent',
+        `WhatsApp Template Sent (${tplName})`,
+        `Admin ${params.adminName || 'Staff'} sent template "${tplName}" to ${normalizedPhone}.`,
+        { id: params.adminId, name: params.adminName || 'Admin' }
+      ).catch(() => {});
     }
     return res;
   }
@@ -370,31 +357,18 @@ export async function sendAdminWhatsAppReply(params: {
     leadId: leadId || undefined,
     phoneNumber: normalizedPhone,
     text,
-    skipChatRecord: true,
     senderType: 'ADMIN',
+    chatMetadata: { sentByAdminId: params.adminId, sentByAdminName: params.adminName || 'Admin' },
   });
 
-  if (res.success) {
-    await recordWhatsAppChatMessage({
+  if (res.success && leadId) {
+    logCrmActivity(
       leadId,
-      phoneNumber: normalizedPhone,
-      direction: 'OUTBOUND',
-      senderType: 'ADMIN',
-      messageType: 'TEXT',
-      body: text,
-      queueId: res.queueId || null,
-      status: 'QUEUED',
-      metadata: { sentByAdminId: params.adminId, sentByAdminName: params.adminName || 'Admin' },
-    });
-    if (leadId) {
-      logCrmActivity(
-        leadId,
-        'whatsapp_sent',
-        'WhatsApp Reply Sent',
-        `Admin ${params.adminName || 'Staff'} sent: "${text.slice(0, 140)}"`,
-        { id: params.adminId, name: params.adminName || 'Admin' }
-      ).catch(() => {});
-    }
+      'whatsapp_sent',
+      'WhatsApp Reply Sent',
+      `Admin ${params.adminName || 'Staff'} sent: "${text.slice(0, 140)}"`,
+      { id: params.adminId, name: params.adminName || 'Admin' }
+    ).catch(() => {});
   }
 
   return res;
@@ -453,36 +427,190 @@ export async function listWhatsAppTemplates(): Promise<{
   }
 }
 
+async function loadStudentSelfContext(userId?: string | null): Promise<any | null> {
+  if (!userId) return null;
+  try {
+    const [student, installments]: [any, any[]] = await Promise.all([
+      db.User.findByPk(userId, {
+        attributes: ['id', 'name', 'email', 'membershipLevel', 'rank', 'points', 'streak'],
+        include: [
+          {
+            model: db.Course,
+            as: 'courses',
+            attributes: ['title', 'levelCode'],
+            through: { attributes: ['status', 'progress', 'expiresAt'] },
+          },
+        ],
+      }),
+      db.StudentInstallmentPlan.findAll({
+        where: { userId, status: { [Op.in]: ['active', 'overdue'] } },
+        attributes: ['tierName', 'installmentAmount', 'paidInstallments', 'totalInstallments', 'nextDueDate', 'status'],
+        limit: 5,
+      }),
+    ]);
+
+    if (!student) return null;
+    return {
+      name: student.name,
+      membershipLevel: student.membershipLevel,
+      rank: student.rank,
+      points: student.points,
+      enrolledCourses: Array.isArray(student.courses)
+        ? student.courses.map((c: any) => `${c.title} (${c.levelCode || 'Course'})`)
+        : [],
+      pendingInstallments: installments.map((inst: any) => ({
+        tierName: inst.tierName || 'Level 3',
+        amountInr: inst.installmentAmount,
+        paid: `${inst.paidInstallments}/${inst.totalInstallments}`,
+        status: inst.status,
+        nextDueDate: inst.nextDueDate
+          ? new Date(inst.nextDueDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+          : null,
+      })),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function autoEnrichLeadFromWhatsApp(
+  leadId: string | null,
+  inboundText: string,
+  senderName?: string
+): Promise<void> {
+  if (!leadId || !inboundText) return;
+  try {
+    const lead: any = await db.CrmLead.findByPk(leadId);
+    if (!lead) return;
+
+    const updates: any = {};
+    const lower = inboundText.toLowerCase();
+
+    // 1. Capture email if user shared one
+    const emailMatch = inboundText.match(/\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i);
+    if (emailMatch && !lead.email) {
+      const cleanEmail = emailMatch[0].trim().toLowerCase();
+      updates.email = cleanEmail;
+      updates.normalizedEmail = normalizeEmail(cleanEmail);
+    }
+
+    // 2. Detect explicit tier or buying/course interest
+    const tierMatch = inboundText.match(/\b(L0|L1|L2|L3\+?)\b/i);
+    if (tierMatch) {
+      updates.interestedCourseOrTier = tierMatch[1].toUpperCase();
+    } else if (/resin|lippan|geode|clock|festival|table/i.test(lower) && (!lead.interestedCourseOrTier || lead.interestedCourseOrTier === 'WhatsApp Enquiry')) {
+      const topic = inboundText.match(/\b(resin art|resin|lippan|geode|clock|river table|festival)\b/i);
+      if (topic) updates.interestedCourseOrTier = topic[1];
+    }
+
+    if (/fee|price|cost|discount|enroll|join|buy|payment|emi|installment|kit|syllabus|webinar/i.test(lower)) {
+      if (lead.priority !== 'hot') updates.priority = 'hot';
+      if (lead.status === 'new') updates.status = 'interested';
+    }
+
+    updates.lastContactedAt = new Date();
+    if (Object.keys(updates).length > 0) {
+      await lead.update(updates);
+    }
+
+    // 3. Auto-schedule callback task if user asks to speak with counselor
+    if (/\b(call me|callback|call back|talk to|speak with|counselor|counsellor|contact me)\b/i.test(lower) || upperEqualsCall(inboundText)) {
+      const sixHoursAgo = new Date(Date.now() - 6 * 60 * 60 * 1000);
+      const recentCallback = await db.CrmFollowUp.findOne({
+        where: {
+          leadId,
+          status: 'pending',
+          title: 'WhatsApp Requested Callback',
+          createdAt: { [Op.gte]: sixHoursAgo },
+        },
+      });
+      if (!recentCallback) {
+        await db.CrmFollowUp.create({
+          leadId,
+          scheduledAt: new Date(Date.now() + 30 * 60 * 1000),
+          title: 'WhatsApp Requested Callback',
+          notes: `${senderName || lead.fullName} requested a callback on WhatsApp: "${inboundText.slice(0, 140)}"`,
+          status: 'pending',
+        });
+        logCrmActivity(
+          leadId,
+          'followup_scheduled',
+          'Auto-Scheduled WhatsApp Callback',
+          'AI Automation created a pending callback task within 30 minutes.',
+          null
+        ).catch(() => {});
+      }
+    }
+  } catch (err: any) {
+    console.warn('[WhatsAppChat] Lead enrichment note:', err?.message);
+  }
+}
+
+function upperEqualsCall(text: string): boolean {
+  return text.trim().toUpperCase() === 'CALL';
+}
+
 async function generateGeminiWhatsAppReply(
   inboundText: string,
   senderName: string,
-  recentMessages: any[]
+  recentMessages: any[],
+  userId?: string | null
 ): Promise<string> {
   const apiKey = process.env.GEMINI_API_KEY;
 
-  // Load real LMS catalog & next upcoming webinar for factual answers
-  const [tiers, courses, nextWebinar]: [any[], any[], any] = await Promise.all([
-    db.LevelTier.findAll({
-      attributes: ['levelCode', 'name', 'price', 'tagline'],
-      order: [['levelCode', 'ASC']],
-      limit: 10,
-    }).catch(() => []),
-    db.Course.findAll({
-      where: { isPublished: true },
-      attributes: ['title', 'levelCode', 'price'],
-      order: [['createdAt', 'DESC']],
-      limit: 12,
-    }).catch(() => []),
-    db.WebinarEvent.findOne({
-      where: {
-        isActive: true,
-        scheduledAt: { [Op.gt]: new Date() },
-        status: { [Op.ne]: 'completed' },
-      },
-      attributes: ['title', 'scheduledAt'],
-      order: [['scheduledAt', 'ASC']],
-    }).catch(() => null),
-  ]);
+  // Load real LMS product catalog, active offers, upcoming classes, webinar & student context
+  const [tiers, courses, activeOffers, nextWebinar, upcomingClasses, studentContext]: [any[], any[], any[], any, any[], any] =
+    await Promise.all([
+      db.LevelTier.findAll({
+        where: { isPublished: { [Op.ne]: false } },
+        attributes: [
+          'code',
+          'name',
+          'price',
+          'category',
+          'description',
+          'validityDays',
+          'installmentsEnabled',
+          'totalInstallments',
+          'offerActive',
+          'offerTitle',
+          'discountType',
+          'discountValue',
+        ],
+        order: [['order', 'ASC']],
+        limit: 12,
+      }).catch(() => []),
+      db.Course.findAll({
+        where: { isPublished: true },
+        attributes: ['title', 'description', 'levelCode', 'price', 'validityMonths', 'offerActive', 'discountType', 'discountValue'],
+        order: [['order', 'ASC'], ['createdAt', 'DESC']],
+        limit: 25,
+      }).catch(() => []),
+      db.LevelOffer.findAll({
+        where: { isActive: true },
+        attributes: ['title', 'levelCode', 'discountType', 'discountValue', 'bannerText'],
+        limit: 10,
+      }).catch(() => []),
+      db.WebinarEvent.findOne({
+        where: {
+          isActive: true,
+          scheduledAt: { [Op.gt]: new Date() },
+          status: { [Op.ne]: 'completed' },
+        },
+        attributes: ['title', 'description', 'scheduledAt', 'durationMinutes'],
+        order: [['scheduledAt', 'ASC']],
+      }).catch(() => null),
+      db.LiveClass.findAll({
+        where: {
+          status: { [Op.in]: ['upcoming', 'live'] },
+          scheduledAt: { [Op.gt]: new Date() },
+        },
+        attributes: ['title', 'scheduledAt', 'targetLevel', 'instructor'],
+        order: [['scheduledAt', 'ASC']],
+        limit: 3,
+      }).catch(() => []),
+      loadStudentSelfContext(userId),
+    ]);
 
   const webinarLine = nextWebinar
     ? `${nextWebinar.title} on ${new Date(nextWebinar.scheduledAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })} IST`
@@ -494,20 +622,26 @@ async function generateGeminiWhatsAppReply(
       .map((m) => `${m.direction === 'INBOUND' ? 'Student' : 'Assistant'}: ${m.body}`)
       .join('\n');
 
-    const systemPrompt = `You are the official WhatsApp Counselor Assistant for Ravishing Art Hub (founded by Vrajangna Patel, India).
-Respond warmly, concisely (2 to 5 short lines suitable for WhatsApp), and accurately ONLY using the verified academy data below.
+    const systemPrompt = `You are the official 24/7 AI Counselor & Student Support Assistant for Ravishing Art Hub LMS (led by Vrajangna Patel, India).
+Reply warmly, concisely (3 to 7 short crisp lines ideal for WhatsApp), and accurately ONLY using the live academy database context below.
 
-VERIFIED ACADEMY DATA:
+LIVE ACADEMY CATALOG & LINKS:
 - Website: https://www.ravishingarthub.com
-- Live Webinar: ${webinarLine} (Free registration: https://www.ravishingarthub.com/webinar)
-- Student Login / Courses: https://www.ravishingarthub.com/login
-- Membership Tiers: ${JSON.stringify(tiers.map((t: any) => ({ code: t.levelCode, name: t.name, priceInr: t.price, tagline: t.tagline })))}
-- Published Courses: ${JSON.stringify(courses.map((c: any) => ({ title: c.title, level: c.levelCode, priceInr: c.price })))}
+- Membership & Pricing Page: https://www.ravishingarthub.com/subscribe
+- Next Free Live Webinar: ${webinarLine} (Register: https://www.ravishingarthub.com/webinar)
+- Student Login / Dashboard: https://www.ravishingarthub.com/login
+- New Student Registration: https://www.ravishingarthub.com/register
+- Membership Tiers (with prices & EMI/installments): ${JSON.stringify(tiers)}
+- Published Courses: ${JSON.stringify(courses.map((c: any) => ({ title: c.title, level: c.levelCode || 'Standalone', price: c.price, validityMonths: c.validityMonths, summary: (c.description || '').slice(0, 140) })))}
+- Active Special Offers: ${JSON.stringify(activeOffers)}
+- Upcoming Live Classes: ${JSON.stringify(upcomingClasses.map((lc: any) => ({ title: lc.title, targetLevel: lc.targetLevel, instructor: lc.instructor, whenIST: new Date(lc.scheduledAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }) })))}
+${studentContext ? `- REGISTERED STUDENT PROFILE (for this sender only): ${JSON.stringify(studentContext)}` : '- Sender Status: Prospective lead / visitor (no LMS account linked to this phone yet)'}
 
 RULES:
-1. Never invent discounts, prices, dates, or policies not present above.
-2. If asked about fees/enrollment/syllabus/webinar, give the exact prices/links from above and offer to connect a human counselor.
-3. End helpfully without being pushy. Keep plain WhatsApp formatting (short asterisks for emphasis are fine).`;
+1. Answer any question about our courses, tier levels, pricing, installment/EMI options, active offers, webinar, live classes, certificates, or student portal using ONLY the verified data above.
+2. If this sender is a Registered Student and asks about their enrolled courses, points, or pending EMI/installment due date, give their exact details from REGISTERED STUDENT PROFILE.
+3. Never invent prices, fake discounts, or mention any other student's information.
+4. Keep WhatsApp formatting clean (short bullet points + *bold* keywords). If they want human help, let them know replying *CALL* notifies our team for a quick callback.`;
 
     const modelsToTry = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash'];
     for (const model of modelsToTry) {
@@ -529,7 +663,7 @@ RULES:
                 },
               ],
               systemInstruction: { parts: [{ text: systemPrompt }] },
-              generationConfig: { temperature: 0.3, maxOutputTokens: 350 },
+              generationConfig: { temperature: 0.3, maxOutputTokens: 450 },
             }),
           }
         );
@@ -550,18 +684,25 @@ RULES:
 
   // Deterministic safe fallback when GEMINI_API_KEY is unset or unavailable
   const lower = inboundText.toLowerCase();
-  if (/fee|price|cost|kit|course|tier|level|l0|l1|l2|l3/.test(lower)) {
+  if (studentContext && /my course|enroll|installment|emi|due|payment|profile|account/.test(lower)) {
+    const instText = studentContext.pendingInstallments?.length
+      ? `\nPending EMI: ₹${studentContext.pendingInstallments[0].amountInr} due ${studentContext.pendingInstallments[0].nextDueDate || 'soon'}`
+      : '';
+    return `Hi ${studentContext.name}! 🎨 Your current membership is *${studentContext.membershipLevel}* (${studentContext.enrolledCourses?.length || 0} courses unlocked).${instText}\n\nOpen your dashboard: https://www.ravishingarthub.com/student/dashboard`;
+  }
+
+  if (/fee|price|cost|kit|course|tier|level|l0|l1|l2|l3|emi|installment/.test(lower)) {
     const tierSummary = tiers.length
-      ? tiers.map((t: any) => `• *${t.name}*: ₹${Number(t.price || 0).toLocaleString('en-IN')}`).join('\n')
+      ? tiers.map((t: any) => `• *${t.name}* (${t.code}): ${t.price || 'See plans'}${t.installmentsEnabled ? ' (Installments available)' : ''}`).join('\n')
       : '• Explore our certified Resin & Traditional Art tiers at https://www.ravishingarthub.com/subscribe';
-    return `Hi ${senderName || 'there'}! ✨ Here are our current *Ravishing Art Hub* programs:\n${tierSummary}\n\nJoin our upcoming live session (${webinarLine}) or reply *CALL* to speak with our counselor!`;
+    return `Hi ${senderName || 'there'}! ✨ Here are our current *Ravishing Art Hub* programs:\n${tierSummary}\n\nExplore plans: https://www.ravishingarthub.com/subscribe\nOr reply *CALL* to request a callback from our counselor!`;
   }
 
   if (/webinar|class|live|workshop|demo|session|zoom/.test(lower)) {
     return `Hi ${senderName || 'there'}! 🎨 Our next live masterclass is *${webinarLine}*.\n\nReserve your free seat here:\nhttps://www.ravishingarthub.com/webinar`;
   }
 
-  return `Hi ${senderName || 'there'}! 🎨 Thank you for messaging *Ravishing Art Hub*.\n\nOur next live session: ${webinarLine}\nFree Webinar Registration: https://www.ravishingarthub.com/webinar\nStudent Portal: https://www.ravishingarthub.com/login\n\nReply with your question (course fees, resin kits, or batch timings) and we'll help right away!`;
+  return `Hi ${senderName || 'there'}! 🎨 Welcome to *Ravishing Art Hub*.\n\n• Next Live Masterclass: ${webinarLine}\n• Free Webinar: https://www.ravishingarthub.com/webinar\n• Courses & Membership Pricing: https://www.ravishingarthub.com/subscribe\n• Student Login: https://www.ravishingarthub.com/login\n\nAsk me anything about our courses, fees, EMI plans, or reply *CALL* for a counselor callback!`;
 }
 
 /**
@@ -670,33 +811,22 @@ export async function handleInboundWhatsAppMessage(params: {
   }
 
   try {
+    await autoEnrichLeadFromWhatsApp(leadId, params.inboundText.trim(), params.senderName);
     const thread = await getWhatsAppThread({ phoneNumber: normalizedPhone, limit: 8 });
     const aiReply = await generateGeminiWhatsAppReply(
       params.inboundText.trim(),
       params.senderName || 'Art Enthusiast',
-      thread.messages
+      thread.messages,
+      userId
     );
 
-    const dispatchRes = await sendWhatsAppNotification({
+    await sendWhatsAppNotification({
       leadId: leadId || undefined,
       userId: userId || undefined,
       phoneNumber: normalizedPhone,
       text: aiReply,
-      skipChatRecord: true,
       senderType: 'AI_BOT',
-    });
-
-    await recordWhatsAppChatMessage({
-      leadId,
-      userId,
-      phoneNumber: normalizedPhone,
-      direction: 'OUTBOUND',
-      senderType: 'AI_BOT',
-      messageType: 'TEXT',
-      body: aiReply,
-      queueId: dispatchRes.queueId || null,
-      status: dispatchRes.success ? 'QUEUED' : 'FAILED',
-      metadata: { inReplyToWamid: params.messageId || null },
+      chatMetadata: { inReplyToWamid: params.messageId || null },
     });
   } catch (err: any) {
     console.warn('[WhatsApp AI] Auto-reply failed safely:', err?.message);
