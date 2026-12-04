@@ -85,7 +85,11 @@ export async function enqueueWhatsAppMessage(params: EnqueueWhatsAppParams): Pro
         leadId: params.leadId || null,
         phone,
         templateName: params.templateName,
-        templateLanguage: params.templateLanguage || 'en_US',
+        templateLanguage:
+          params.templateLanguage ||
+          (params.templateName === 'hello_world'
+            ? 'en_US'
+            : (process.env.WHATSAPP_TEMPLATE_LANGUAGE || 'en_US').trim() || 'en_US'),
         parameters: JSON.stringify(params.parameters || {}),
         status: initialStatus,
       },
@@ -166,37 +170,67 @@ export async function dispatchPendingQueueItem(queueId: string): Promise<any> {
     try {
       const url = `${getWhatsAppApiBaseUrl()}/${phoneNumberId}/messages`;
       
+      const resolveLang = (lang?: string | null) => {
+        if (queue.templateName === 'hello_world') return lang || 'en_US';
+        return lang || (process.env.WHATSAPP_TEMPLATE_LANGUAGE || 'en_US').trim() || 'en_US';
+      };
+
       const isCustomText = queue.templateName === 'custom_text' && queue.parameters?.text;
-      const body = isCustomText
-        ? {
-            messaging_product: 'whatsapp',
-            recipient_type: 'individual',
-            to: queue.phoneNumber.replace('+', ''),
-            type: 'text',
-            text: { preview_url: false, body: queue.parameters.text },
+      const buildPayload = (langCode: string) =>
+        isCustomText
+          ? {
+              messaging_product: 'whatsapp',
+              recipient_type: 'individual',
+              to: queue.phoneNumber.replace('+', ''),
+              type: 'text',
+              text: { preview_url: false, body: queue.parameters.text },
+            }
+          : {
+              messaging_product: 'whatsapp',
+              to: queue.phoneNumber.replace('+', ''),
+              type: 'template',
+              template: {
+                name: queue.templateName || 'hello_world',
+                language: { code: langCode },
+                components: queue.parameters?.components || [],
+              },
+            };
+
+      const attemptedLang = resolveLang(queue.templateLanguage);
+      const sendToMeta = async (langCode: string) => {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${metaToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(buildPayload(langCode)),
+          signal: AbortSignal.timeout(10000), // 10s timeout
+        });
+        const json: any = await res.json();
+        return { res, json };
+      };
+
+      let { res: response, json: data } = await sendToMeta(attemptedLang);
+
+      // Meta error #132001 means the template exists under a different English translation code ('en' vs 'en_US')
+      if (!response.ok && !isCustomText && Number(data?.error?.code) === 132001) {
+        const alternateLang = attemptedLang === 'en' ? 'en_US' : attemptedLang === 'en_US' ? 'en' : null;
+        if (alternateLang) {
+          console.warn(
+            `⚠️ [WhatsApp] Template "${queue.templateName}" not found for "${attemptedLang}" (#132001). Retrying with "${alternateLang}"...`
+          );
+          const retry = await sendToMeta(alternateLang);
+          response = retry.res;
+          data = retry.json;
+          if (response.ok) {
+            sequelize.query(
+              `UPDATE "WhatsAppMessageQueue" SET "templateLanguage" = :alternateLang WHERE "id" = :queueId;`,
+              { replacements: { queueId, alternateLang }, type: QueryTypes.UPDATE }
+            ).catch(() => {});
           }
-        : {
-            messaging_product: 'whatsapp',
-            to: queue.phoneNumber.replace('+', ''),
-            type: 'template',
-            template: {
-              name: queue.templateName || 'hello_world',
-              language: { code: queue.templateLanguage || 'en_US' },
-              components: queue.parameters?.components || [],
-            },
-          };
-
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${metaToken}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(10000), // 10s timeout
-      });
-
-      const data: any = await response.json();
+        }
+      }
 
       if (response.ok && data.messages && data.messages[0]?.id) {
         const wamid = data.messages[0].id;
@@ -285,7 +319,11 @@ export async function sendWhatsAppNotification(
       leadId: params.leadId,
       phoneNumber: normalizedPhone,
       templateName,
-      templateLanguage: params.templateLanguage || 'en_US',
+      templateLanguage:
+        params.templateLanguage ||
+        (templateName === 'hello_world'
+          ? 'en_US'
+          : (process.env.WHATSAPP_TEMPLATE_LANGUAGE || 'en_US').trim() || 'en_US'),
       parameters: {
         ...(params.parameters || {}),
         text: params.text,

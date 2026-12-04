@@ -16,9 +16,25 @@ export const getIntegrationHealthStatus = async (_req: AuthRequest, res: Respons
       (process.env.WHATSAPP_ACCESS_TOKEN || process.env.META_WHATSAPP_TOKEN || process.env.META_SYSTEM_USER_TOKEN) &&
       (process.env.WHATSAPP_PHONE_NUMBER_ID || process.env.META_PHONE_NUMBER_ID)
     );
+    let activeSocialConn: any = null;
+    try {
+      activeSocialConn = await db.SocialAccountConnection.findOne({
+        where: { status: 'ACTIVE' },
+        order: [['updatedAt', 'DESC']],
+      });
+    } catch (_) {}
+
     const hasMetaPage = Boolean(
-      process.env.META_PAGE_ID &&
-      (process.env.META_PAGE_ACCESS_TOKEN || process.env.META_SYSTEM_USER_TOKEN)
+      (process.env.META_PAGE_ID &&
+        (process.env.META_PAGE_ACCESS_TOKEN || process.env.META_SYSTEM_USER_TOKEN)) ||
+        (activeSocialConn?.accountId && activeSocialConn?.pageAccessTokenEncrypted)
+    );
+    const hasInstagramConfigured = Boolean(
+      hasMetaPage &&
+        (process.env.META_INSTAGRAM_BUSINESS_ACCOUNT_ID ||
+          process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID ||
+          activeSocialConn?.metadata?.instagram_business_account?.id ||
+          hasMetaPage)
     );
     const hasMetaMarketing = Boolean(
       process.env.META_AD_ACCOUNT_ID &&
@@ -26,7 +42,7 @@ export const getIntegrationHealthStatus = async (_req: AuthRequest, res: Respons
     );
     const googleAdsCfg = getGoogleAdsConfig();
     const hasGoogleAds = googleAdsCfg.configured;
-    const hasMetaWebhook = Boolean(process.env.META_APP_SECRET);
+    const hasMetaWebhook = Boolean(process.env.META_APP_SECRET || process.env.META_WEBHOOK_VERIFY_TOKEN);
 
     let leadCount = 0;
     try {
@@ -59,10 +75,10 @@ export const getIntegrationHealthStatus = async (_req: AuthRequest, res: Respons
       facebook: {
         status: hasMetaPage ? 'Connected' : 'Configuration Required',
         apiVersion: META_API_VERSIONS.GRAPH_API,
-        pageIdConfigured: Boolean(process.env.META_PAGE_ID),
+        pageIdConfigured: Boolean(process.env.META_PAGE_ID || activeSocialConn?.accountId),
       },
       instagram: {
-        status: hasMetaPage ? 'Connected' : 'Configuration Required',
+        status: hasInstagramConfigured ? 'Connected' : 'Configuration Required',
         apiVersion: META_API_VERSIONS.INSTAGRAM_GRAPH,
         twoStepPublishing: 'Active with Container Readiness Polling',
       },

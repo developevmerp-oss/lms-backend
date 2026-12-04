@@ -4,7 +4,7 @@ import WebinarEvent from '../models/webinarEvent';
 import { sendWebinarRegistrationEmail } from './webinarEmail';
 
 export const DEFAULT_WEBINAR_TITLE = 'Resin Mastery Masterclass — Live with Vrajangna Patel';
-export const DEFAULT_WHATSAPP_URL = 'https://chat.whatsapp.com/sample-art-webinar-vip';
+export const DEFAULT_WHATSAPP_URL = (process.env.DEFAULT_WHATSAPP_COMMUNITY_URL || '').trim();
 
 export type SeatInput = {
   name: string;
