@@ -820,6 +820,37 @@ export const getConnectionPreflight = async (_req: AuthRequest, res: Response): 
     const pageId = process.env.META_PAGE_ID;
     const pageMatch = managedPages.find((p: any) => p.id === pageId);
 
+    const waPhoneId = process.env.WHATSAPP_PHONE_NUMBER_ID || process.env.META_PHONE_NUMBER_ID || '';
+    const waWabaId = process.env.WHATSAPP_BUSINESS_ACCOUNT_ID || '';
+    const waToken = process.env.WHATSAPP_ACCESS_TOKEN || process.env.META_WHATSAPP_TOKEN || token || '';
+    let waLiveCheck: any = null;
+    if (waPhoneId && waToken) {
+      try {
+        const waBase = `https://graph.facebook.com/${META_API_VERSIONS.WHATSAPP_API}`;
+        const [phoneRes, subRes] = await Promise.all([
+          fetch(`${waBase}/${encodeURIComponent(waPhoneId)}?fields=display_phone_number,verified_name,code_verification_status,quality_rating&access_token=${encodeURIComponent(waToken)}`, { signal: AbortSignal.timeout(6000) })
+            .then(async (r) => ({ ok: r.ok, body: await r.json().catch(() => ({})) }))
+            .catch((e) => ({ ok: false, body: { error: { message: e?.message } } })),
+          waWabaId
+            ? fetch(`${waBase}/${encodeURIComponent(waWabaId)}/subscribed_apps?access_token=${encodeURIComponent(waToken)}`, { signal: AbortSignal.timeout(6000) })
+                .then(async (r) => ({ ok: r.ok, body: await r.json().catch(() => ({})) }))
+                .catch((e) => ({ ok: false, body: { error: { message: e?.message } } }))
+            : Promise.resolve(null),
+        ]);
+        waLiveCheck = {
+          phoneReachable: phoneRes.ok,
+          displayPhoneNumber: phoneRes.body?.display_phone_number || null,
+          verifiedName: phoneRes.body?.verified_name || null,
+          phoneError: phoneRes.ok ? null : (phoneRes.body?.error?.message || 'Phone lookup failed'),
+          webhookSubscribed: Boolean(subRes?.ok && Array.isArray(subRes.body?.data) && subRes.body.data.length > 0),
+          subscribedAppsCount: Array.isArray(subRes?.body?.data) ? subRes.body.data.length : 0,
+          wabaError: subRes && !subRes.ok ? (subRes.body?.error?.message || 'WABA subscription check failed') : null,
+        };
+      } catch (e: any) {
+        waLiveCheck = { phoneReachable: false, phoneError: e?.message };
+      }
+    }
+
     const capabilities = {
       facebookPage: {
         configured: Boolean(pageId),
@@ -844,14 +875,19 @@ export const getConnectionPreflight = async (_req: AuthRequest, res: Response): 
           : 'INSUFFICIENT_PERMISSIONS',
       },
       whatsApp: {
-        configured: Boolean(process.env.WHATSAPP_PHONE_NUMBER_ID || process.env.META_PHONE_NUMBER_ID),
-        wabaConfigured: Boolean(process.env.WHATSAPP_BUSINESS_ACCOUNT_ID),
+        configured: Boolean(waPhoneId),
+        wabaConfigured: Boolean(waWabaId),
         verifyTokenConfigured: Boolean(process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN),
         messagingPermissionGranted: hasScope('whatsapp_business_messaging'),
-        status: !(process.env.WHATSAPP_PHONE_NUMBER_ID || process.env.META_PHONE_NUMBER_ID)
+        liveCheck: waLiveCheck,
+        status: !waPhoneId
           ? 'CONFIGURATION_REQUIRED'
           : !process.env.WHATSAPP_WEBHOOK_VERIFY_TOKEN
           ? 'VERIFY_TOKEN_MISSING'
+          : waLiveCheck && !waLiveCheck.phoneReachable
+          ? 'TOKEN_OR_ASSET_ERROR'
+          : waLiveCheck && waWabaId && !waLiveCheck.webhookSubscribed
+          ? 'WEBHOOK_NOT_SUBSCRIBED'
           : hasScope('whatsapp_business_messaging') || tokenValidation.valid
           ? 'READY'
           : 'INSUFFICIENT_PERMISSIONS',

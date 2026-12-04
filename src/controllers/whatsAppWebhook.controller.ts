@@ -3,7 +3,7 @@ import { computeCanonicalSemanticIdentity, verifyMetaWebhookSignature } from '..
 import { intakeWebhookPayload } from '../services/whatsAppReceipt.service';
 import { processConsentEvent } from '../services/whatsAppConsent.service';
 import { reconcileInboundTelemetry } from '../services/whatsAppTelemetry.service';
-import { handleInboundWhatsAppMessage } from '../services/whatsAppChat.service';
+import { handleInboundWhatsAppMessage, handleCoexistenceEchoMessage } from '../services/whatsAppChat.service';
 import { sequelize } from '../config/database';
 import { QueryTypes } from 'sequelize';
 
@@ -176,6 +176,22 @@ export async function handleWebhook(req: Request, res: Response): Promise<void> 
                 senderName: contactProfile,
                 timestamp,
               }).catch((inErr: any) => console.warn('[Webhook Inbound Chat Note]:', inErr?.message));
+            }
+          }
+        }
+
+        // 3. Process Coexistence Business App Echoes (messages replied manually from phone app)
+        if (val.message_echoes && Array.isArray(val.message_echoes)) {
+          for (const echo of val.message_echoes) {
+            const to = echo.to;
+            const echoText = echo.text?.body?.trim() || '';
+            if (to && echoText) {
+              const formattedTo = to.startsWith('+') ? to : `+${to}`;
+              await handleCoexistenceEchoMessage({
+                toPhone: formattedTo,
+                bodyText: echoText,
+                messageId: echo.id,
+              }).catch(() => {});
             }
           }
         }

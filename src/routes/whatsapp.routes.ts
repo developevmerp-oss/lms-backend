@@ -11,6 +11,7 @@ import {
   adminGetChatThread,
   adminSendChatReply,
   adminGetTemplates,
+  adminGetConversations,
 } from '../controllers/whatsAppAdmin.controller';
 import { authenticate, requireAdmin } from '../middleware/auth.middleware';
 
@@ -33,5 +34,6 @@ router.get('/admin/queue', authenticate, requireAdmin, adminGetQueue);
 router.get('/admin/thread', authenticate, requireAdmin, adminGetChatThread);
 router.post('/admin/reply', authenticate, requireAdmin, adminSendChatReply);
 router.get('/admin/templates', authenticate, requireAdmin, adminGetTemplates);
+router.get('/admin/conversations', authenticate, requireAdmin, adminGetConversations);
 
 export default router;

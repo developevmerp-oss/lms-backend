@@ -2,7 +2,7 @@ import { Response } from 'express';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { processConsentEvent } from '../services/whatsAppConsent.service';
 import { cancelPreDispatch, forceResolveMessage, placeLegalHold, releaseLegalHold } from '../services/whatsAppAdmin.service';
-import { getWhatsAppThread, sendAdminWhatsAppReply, listWhatsAppTemplates } from '../services/whatsAppChat.service';
+import { getWhatsAppThread, sendAdminWhatsAppReply, listWhatsAppTemplates, listWhatsAppConversations } from '../services/whatsAppChat.service';
 import { sequelize } from '../config/database';
 import { QueryTypes } from 'sequelize';
 
@@ -230,5 +230,20 @@ export async function adminGetTemplates(req: AuthRequest, res: Response): Promis
     res.status(200).json({ success: true, data });
   } catch (err: any) {
     res.status(500).json({ success: false, message: err?.message || 'Failed to fetch templates' });
+  }
+}
+
+export async function adminGetConversations(req: AuthRequest, res: Response): Promise<void> {
+  if (req.user?.role !== 'admin') {
+    res.status(403).json({ success: false, error: 'FORBIDDEN_ADMIN_REQUIRED' });
+    return;
+  }
+
+  const limit = req.query.limit ? parseInt(String(req.query.limit), 10) : 50;
+  try {
+    const conversations = await listWhatsAppConversations(limit);
+    res.status(200).json({ success: true, data: conversations });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err?.message || 'Failed to load WhatsApp conversations' });
   }
 }
