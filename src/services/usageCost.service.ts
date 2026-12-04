@@ -93,6 +93,7 @@ export async function getUsageSummary(days: number = 30): Promise<any> {
 
   const totals: Record<string, { totalUnits: number; totalCostInr: number; count: number }> = {
     whatsapp: { totalUnits: 0, totalCostInr: 0, count: 0 },
+    meta_social: { totalUnits: 0, totalCostInr: 0, count: 0 },
     meta_ads: { totalUnits: 0, totalCostInr: 0, count: 0 },
     google_ads: { totalUnits: 0, totalCostInr: 0, count: 0 },
     gemini_ai: { totalUnits: 0, totalCostInr: 0, count: 0 },

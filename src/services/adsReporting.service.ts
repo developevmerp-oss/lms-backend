@@ -1,5 +1,6 @@
 import db from '../models';
 import { getMarketingApiBaseUrl } from '../config/metaApiVersions';
+import { siteUrl } from './welcomeEmail';
 
 export interface AdCampaignMetric {
   id: string;
@@ -527,7 +528,7 @@ export async function proposeAdCampaignDraft(input: {
   creativeBody: string;
 }): Promise<any> {
   const slug = input.name.toLowerCase().replace(/[^a-z0-9]+/g, '_');
-  const trackingUrl = `https://www.ravishingarthub.com/?utm_source=${input.platform}&utm_medium=campaign&utm_campaign=${slug}`;
+  const trackingUrl = `${siteUrl()}/?utm_source=${input.platform}&utm_medium=campaign&utm_campaign=${slug}`;
   return {
     success: true,
     message: 'Campaign created successfully as DRAFT. Zero advertising spend enforced. Shareable tracking URL generated.',

@@ -128,23 +128,19 @@ export const handleMetaWebhook = async (req: Request, res: Response): Promise<an
                 process.env.WHATSAPP_ACCESS_TOKEN ||
                 '';
 
-              if (token) {
-                const leadDetails = await fetchMetaLeadDetails(leadgenId, token);
-                if (leadDetails) {
-                  await ingestMetaLead(leadDetails, pageId);
-                }
-              } else {
-                console.warn(`[Meta Webhook] No access token configured for Page ID ${pageId}. Created lead stub with leadgen_id.`);
-                await ingestMetaLead(
-                  {
-                    id: leadgenId,
-                    created_time: new Date().toISOString(),
-                    form_id: formId,
-                    field_data: [],
-                  },
-                  pageId
+              let leadDetails = token ? await fetchMetaLeadDetails(leadgenId, token) : null;
+              if (!leadDetails) {
+                console.warn(
+                  `[Meta Webhook] ${token ? 'Graph API lead fetch returned empty' : 'No access token configured'} for Page ID ${pageId}. Ingesting lead stub with leadgen_id.`
                 );
+                leadDetails = {
+                  id: leadgenId,
+                  created_time: new Date().toISOString(),
+                  form_id: formId,
+                  field_data: [],
+                };
               }
+              await ingestMetaLead(leadDetails, pageId);
             }
           } else if (change.field === 'feed' && change.value) {
             await recordMetaFeedWebhookEvent(pageId, change.value);
@@ -291,7 +287,10 @@ export const getManagedPages = async (_req: AuthRequest, res: Response): Promise
   }
 };
 
-async function resolveSocialCredentials(connectionId?: string): Promise<{
+async function resolveSocialCredentials(
+  connectionId?: string,
+  explicitPageId?: string
+): Promise<{
   pageAccessToken: string;
   accountId: string;
   igUserId: string;
@@ -309,10 +308,47 @@ async function resolveSocialCredentials(connectionId?: string): Promise<{
     }
   }
 
+  // Match explicit Page ID from SocialAccountConnections or live /me/accounts discovery
+  if (!pageAccessToken && explicitPageId) {
+    const connByPage = await db.SocialAccountConnection.findOne({
+      where: { accountId: String(explicitPageId), status: 'ACTIVE' },
+    });
+    if (connByPage) {
+      accountId = connByPage.accountId;
+      pageAccessToken = resolveDecryptedToken(connByPage.pageAccessTokenEncrypted);
+      igUserId = connByPage.metadata?.instagram_business_account?.id || '';
+    }
+    if (!pageAccessToken) {
+      const sysToken = process.env.META_SYSTEM_USER_TOKEN || process.env.META_PAGE_ACCESS_TOKEN || '';
+      if (sysToken) {
+        const discovered = await fetchConnectedPages(sysToken);
+        const match = discovered.find((p: any) => String(p.id) === String(explicitPageId));
+        if (match) {
+          accountId = match.id;
+          pageAccessToken = match.access_token || sysToken;
+          igUserId = match.instagram_business_account?.id || '';
+        }
+      }
+    }
+  }
+
   // Fallback to environment tokens when no explicit DB connection is used
   if (!pageAccessToken) {
     pageAccessToken = process.env.META_PAGE_ACCESS_TOKEN || process.env.META_SYSTEM_USER_TOKEN || '';
-    accountId = process.env.META_PAGE_ID || '';
+    accountId = explicitPageId || process.env.META_PAGE_ID || '';
+  }
+
+  // Fallback to most recently saved ACTIVE SocialAccountConnection if env Page/token is unset
+  if (!pageAccessToken || !accountId) {
+    const latestConn = await db.SocialAccountConnection.findOne({
+      where: { status: 'ACTIVE' },
+      order: [['updatedAt', 'DESC']],
+    });
+    if (latestConn) {
+      accountId = accountId || latestConn.accountId;
+      pageAccessToken = pageAccessToken || resolveDecryptedToken(latestConn.pageAccessTokenEncrypted);
+      igUserId = igUserId || latestConn.metadata?.instagram_business_account?.id || '';
+    }
   }
 
   if (!igUserId && accountId && pageAccessToken) {
@@ -328,13 +364,13 @@ async function resolveSocialCredentials(connectionId?: string): Promise<{
  */
 export const publishSocialPost = async (req: AuthRequest, res: Response): Promise<any> => {
   try {
-    const { targetPlatform, connectionId, message, link, imageUrl } = req.body;
+    const { targetPlatform, connectionId, pageId, message, link, imageUrl } = req.body;
 
     if (!message || !targetPlatform) {
       return res.status(400).json({ success: false, message: 'Message and targetPlatform are required.' });
     }
 
-    const { pageAccessToken, accountId, igUserId } = await resolveSocialCredentials(connectionId);
+    const { pageAccessToken, accountId, igUserId } = await resolveSocialCredentials(connectionId, pageId);
 
     if (!pageAccessToken || !accountId) {
       return res.status(400).json({
@@ -390,9 +426,10 @@ export const publishSocialPost = async (req: AuthRequest, res: Response): Promis
  */
 export const getSocialInsights = async (req: AuthRequest, res: Response): Promise<any> => {
   try {
-    const { connectionId } = req.query;
+    const { connectionId, pageId } = req.query;
     const { pageAccessToken, accountId, igUserId } = await resolveSocialCredentials(
-      connectionId ? String(connectionId) : undefined
+      connectionId ? String(connectionId) : undefined,
+      pageId ? String(pageId) : undefined
     );
 
     if (!pageAccessToken || !accountId) {
@@ -416,10 +453,11 @@ export const getSocialInsights = async (req: AuthRequest, res: Response): Promis
  */
 export const getSocialFeed = async (req: AuthRequest, res: Response): Promise<any> => {
   try {
-    const { connectionId, limit } = req.query;
+    const { connectionId, pageId, limit } = req.query;
     const parsedLimit = Math.min(Math.max(parseInt(String(limit || '24'), 10) || 24, 1), 50);
     const { pageAccessToken, accountId, igUserId } = await resolveSocialCredentials(
-      connectionId ? String(connectionId) : undefined
+      connectionId ? String(connectionId) : undefined,
+      pageId ? String(pageId) : undefined
     );
 
     if (!pageAccessToken || !accountId) {
@@ -446,12 +484,13 @@ export const getPostComments = async (req: AuthRequest, res: Response): Promise<
     const platform = req.query.platform === 'instagram' ? 'instagram' : req.query.platform === 'facebook' ? 'facebook' : null;
     const postId = String(req.query.postId || '').trim();
     const connectionId = req.query.connectionId ? String(req.query.connectionId) : undefined;
+    const pageId = req.query.pageId ? String(req.query.pageId) : undefined;
 
     if (!platform || !postId) {
       return res.status(400).json({ success: false, message: 'Valid platform (facebook/instagram) and postId are required.' });
     }
 
-    const { pageAccessToken } = await resolveSocialCredentials(connectionId);
+    const { pageAccessToken } = await resolveSocialCredentials(connectionId, pageId);
     if (!pageAccessToken) {
       return res.status(400).json({ success: false, message: 'Meta Page Access Token is not configured.' });
     }
@@ -473,7 +512,7 @@ export const getPostComments = async (req: AuthRequest, res: Response): Promise<
  */
 export const replyToSocialComment = async (req: AuthRequest, res: Response): Promise<any> => {
   try {
-    const { platform, targetId, message, mode, connectionId } = req.body;
+    const { platform, targetId, message, mode, connectionId, pageId } = req.body;
     const validPlatform = platform === 'instagram' ? 'instagram' : platform === 'facebook' ? 'facebook' : null;
     const replyText = String(message || '').trim();
     const cleanTargetId = String(targetId || '').trim();
@@ -483,7 +522,10 @@ export const replyToSocialComment = async (req: AuthRequest, res: Response): Pro
       return res.status(400).json({ success: false, message: 'platform, targetId, and message are required.' });
     }
 
-    const { pageAccessToken } = await resolveSocialCredentials(connectionId ? String(connectionId) : undefined);
+    const { pageAccessToken } = await resolveSocialCredentials(
+      connectionId ? String(connectionId) : undefined,
+      pageId ? String(pageId) : undefined
+    );
     if (!pageAccessToken) {
       return res.status(400).json({ success: false, message: 'Meta Page Access Token is not configured.' });
     }
@@ -554,6 +596,7 @@ export const editSocialPost = async (req: AuthRequest, res: Response): Promise<a
       deletePrevious,
       commentEnabled,
       connectionId,
+      pageId,
     } = req.body;
 
     const platform = rawPlatform === 'instagram' ? 'instagram' : 'facebook';
@@ -567,7 +610,8 @@ export const editSocialPost = async (req: AuthRequest, res: Response): Promise<a
     }
 
     const { pageAccessToken, accountId, igUserId } = await resolveSocialCredentials(
-      connectionId ? String(connectionId) : undefined
+      connectionId ? String(connectionId) : undefined,
+      pageId ? String(pageId) : undefined
     );
     if (!pageAccessToken) {
       return res.status(400).json({ success: false, message: 'Meta Page Access Token is not configured.' });
@@ -715,12 +759,13 @@ export const deleteSocialPost = async (req: AuthRequest, res: Response): Promise
     const postId = String(req.params.postId || '').trim();
     const platform = req.query.platform === 'instagram' ? 'instagram' : 'facebook';
     const connectionId = req.query.connectionId ? String(req.query.connectionId) : undefined;
+    const pageId = req.query.pageId ? String(req.query.pageId) : undefined;
 
     if (!postId) {
       return res.status(400).json({ success: false, message: 'postId is required.' });
     }
 
-    const { pageAccessToken } = await resolveSocialCredentials(connectionId);
+    const { pageAccessToken } = await resolveSocialCredentials(connectionId, pageId);
     if (!pageAccessToken) {
       return res.status(400).json({ success: false, message: 'Meta Page Access Token is not configured.' });
     }

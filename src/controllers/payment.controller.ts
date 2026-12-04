@@ -8,7 +8,7 @@ import { sendWhatsAppNotification } from '../services/whatsAppOutbound.service';
 import { resolveConfiguredWhatsAppTemplate } from '../services/whatsAppChat.service';
 import { dispatchWorkflowEvent } from '../services/workflowEngine.service';
 import { encryptSecret, decryptSecret, maskSecret } from '../utils/crypto.util';
-import { sendStudentWelcomeEmail } from '../services/welcomeEmail';
+import { sendStudentWelcomeEmail, siteUrl } from '../services/welcomeEmail';
 
 const { User, SalesRecord, Notification, CommunityWin, LevelTier, PaymentTransaction, Course, UserCourse, StudentInstallmentPlan } = db;
 
@@ -1312,6 +1312,8 @@ export const verifyPayment = async (req: Request, res: Response): Promise<any> =
     const { user, studentInstallmentPlanRecord } = transactionOutput;
 
     // Automated WhatsApp Payment Confirmation (after successful commit; uses WA_TEMPLATE_PAYMENT_CONFIRMED if set)
+    let paymentWaSent = false;
+    let paymentWaTemplate: string | undefined;
     try {
       const studentPhone = user?.phone || phone;
       if (studentPhone) {
@@ -1322,13 +1324,15 @@ export const verifyPayment = async (req: Request, res: Response): Promise<any> =
           formattedAmt,
           resolvedTierName,
         ]);
+        paymentWaSent = true;
+        paymentWaTemplate = tpl.templateName || 'custom_text';
         sendWhatsAppNotification({
           userId: user?.id,
           phoneNumber: studentPhone,
           ...(tpl.templateName
             ? { templateName: tpl.templateName, parameters: tpl.parameters }
             : {
-                text: `🎨 *Ravishing Art Hub — Payment Confirmed!*\n\nHi ${studentDisplay}, thank you for your payment of ₹${formattedAmt} for *${resolvedTierName}*.\n\nTransaction ID: ${razorpay_payment_id}\nYour course materials and student dashboard are now unlocked:\nhttps://www.ravishingarthub.com/student/dashboard\n\nHappy Learning! ✨`,
+                text: `🎨 *Ravishing Art Hub — Payment Confirmed!*\n\nHi ${studentDisplay}, thank you for your payment of ₹${formattedAmt} for *${resolvedTierName}*.\n\nTransaction ID: ${razorpay_payment_id}\nYour course materials and student dashboard are now unlocked:\n${siteUrl()}/student/dashboard\n\nHappy Learning! ✨`,
               }),
         }).catch((err) => console.warn('⚠️ [WhatsApp Payment Notification Note]:', err?.message));
       }
@@ -1347,6 +1351,10 @@ export const verifyPayment = async (req: Request, res: Response): Promise<any> =
           courseName: isCoursePurchase ? resolvedTierName : undefined,
           amount: cleanAmount,
           paymentId: razorpay_payment_id,
+          metadata: {
+            directWhatsAppSent: paymentWaSent,
+            directTemplateName: paymentWaTemplate,
+          },
         },
       }).catch(() => {});
     } catch (_) { }
@@ -1514,7 +1522,41 @@ export const getAllStudentInstallmentPlans = async (req: Request, res: Response)
   }
 };
 
-function dispatchInstallmentDueWorkflowSafe(plan: any, dueDateStr: string): void {
+function sendInstallmentWhatsAppSafe(plan: any, dueDateStr: string): { sent: boolean; templateName?: string } {
+  try {
+    const instPhone = (plan as any).user?.phone;
+    if (!instPhone) return { sent: false };
+    const stuName = (plan as any).user?.name || 'Student';
+    const nextIdx = String((plan.paidInstallments || 0) + 1);
+    const amtStr = String(plan.installmentAmount);
+    const tierLabel = plan.tierName || 'Level 3';
+    const tpl = resolveConfiguredWhatsAppTemplate('WA_TEMPLATE_INSTALLMENT_REMINDER', [
+      stuName,
+      nextIdx,
+      amtStr,
+      tierLabel,
+      dueDateStr,
+    ]);
+    sendWhatsAppNotification({
+      userId: plan.userId,
+      phoneNumber: instPhone,
+      ...(tpl.templateName
+        ? { templateName: tpl.templateName, parameters: tpl.parameters }
+        : {
+            text: `🎨 *Ravishing Art Hub — Installment Reminder*\n\nHi ${stuName}, this is a friendly reminder that installment ${nextIdx}/${plan.totalInstallments} (₹${amtStr}) for *${tierLabel}* is scheduled for ${dueDateStr}.\n\nYou can pay your installment here:\n${siteUrl()}/student/dashboard\n\nThank you! ✨`,
+          }),
+    }).catch((err) => console.warn('⚠️ [WhatsApp Installment Notification Note]:', err?.message));
+    return { sent: true, templateName: tpl.templateName || 'custom_text' };
+  } catch (_) {
+    return { sent: false };
+  }
+}
+
+function dispatchInstallmentDueWorkflowSafe(
+  plan: any,
+  dueDateStr: string,
+  waDispatch?: { sent: boolean; templateName?: string }
+): void {
   try {
     const planUser = plan?.user;
     dispatchWorkflowEvent({
@@ -1528,6 +1570,10 @@ function dispatchInstallmentDueWorkflowSafe(plan: any, dueDateStr: string): void
         amount: plan.installmentAmount,
         installmentIndex: (plan.paidInstallments || 0) + 1,
         dueDate: dueDateStr,
+        metadata: {
+          directWhatsAppSent: Boolean(waDispatch?.sent),
+          directTemplateName: waDispatch?.templateName,
+        },
       },
     }).catch(() => {});
   } catch (_) {}
@@ -1578,7 +1624,8 @@ export const checkAndSendInstallmentReminders = async (req?: Request, res?: Resp
         lastReminderSentAt: new Date(),
         status: isOverdue ? 'overdue' : 'active',
       });
-      dispatchInstallmentDueWorkflowSafe(plan, dueDateStr);
+      const autoWaRes = sendInstallmentWhatsAppSafe(plan, dueDateStr);
+      dispatchInstallmentDueWorkflowSafe(plan, dueDateStr, autoWaRes);
       remindersSent++;
     }
 
@@ -1621,34 +1668,8 @@ export const sendManualInstallmentReminder = async (req: Request, res: Response)
 
     await plan.update({ lastReminderSentAt: new Date() });
 
-    // Automated WhatsApp Installment Due Reminder (uses WA_TEMPLATE_INSTALLMENT_REMINDER when set)
-    try {
-      const instPhone = (plan as any).user?.phone;
-      if (instPhone) {
-        const stuName = (plan as any).user?.name || 'Student';
-        const nextIdx = String(plan.paidInstallments + 1);
-        const amtStr = String(plan.installmentAmount);
-        const tierLabel = plan.tierName || 'Level 3';
-        const tpl = resolveConfiguredWhatsAppTemplate('WA_TEMPLATE_INSTALLMENT_REMINDER', [
-          stuName,
-          nextIdx,
-          amtStr,
-          tierLabel,
-          dueDateStr,
-        ]);
-        sendWhatsAppNotification({
-          userId: plan.userId,
-          phoneNumber: instPhone,
-          ...(tpl.templateName
-            ? { templateName: tpl.templateName, parameters: tpl.parameters }
-            : {
-                text: `🎨 *Ravishing Art Hub — Installment Reminder*\n\nHi ${stuName}, this is a friendly reminder that installment ${nextIdx}/${plan.totalInstallments} (₹${amtStr}) for *${tierLabel}* is scheduled for ${dueDateStr}.\n\nYou can pay your installment here:\nhttps://www.ravishingarthub.com/student/dashboard\n\nThank you! ✨`,
-              }),
-        }).catch((err) => console.warn('⚠️ [WhatsApp Installment Notification Note]:', err?.message));
-      }
-    } catch (_) { }
-
-    dispatchInstallmentDueWorkflowSafe(plan, dueDateStr);
+    const manualWaRes = sendInstallmentWhatsAppSafe(plan, dueDateStr);
+    dispatchInstallmentDueWorkflowSafe(plan, dueDateStr, manualWaRes);
 
     return res.status(200).json({
       success: true,

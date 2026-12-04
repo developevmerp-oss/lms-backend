@@ -58,6 +58,37 @@ const TRIGGER_ENV_TEMPLATE_MAP: Record<string, string> = {
   INSTALLMENT_DUE: 'WA_TEMPLATE_INSTALLMENT_REMINDER',
 };
 
+const TRIGGER_DEFAULT_PARAMS: Record<WorkflowTriggerEvent['eventType'], string[]> = {
+  NEW_LEAD: ['studentName', 'courseName'],
+  STUDENT_SIGNUP: ['studentName'],
+  WEBINAR_REGISTRATION: ['studentName', 'webinarTitle', 'webinarDate'],
+  PAYMENT_COMPLETED: ['studentName', 'amount', 'tierName'],
+  INSTALLMENT_DUE: ['studentName', 'installmentIndex', 'amount', 'tierName', 'dueDate'],
+};
+
+const PAYLOAD_FIELD_FALLBACKS: Record<string, string> = {
+  studentName: 'Art Student',
+  courseName: 'Resin Art Masterclass',
+  tierName: 'Academy Program',
+  webinarTitle: 'Live Masterclass',
+  webinarDate: 'Upcoming Session',
+  amount: '0',
+  installmentIndex: '1',
+  dueDate: 'Upcoming Due Date',
+};
+
+function resolveWorkflowParamKeys(eventType: WorkflowTriggerEvent['eventType'], rawActionParams: unknown): string[] {
+  const defaults = TRIGGER_DEFAULT_PARAMS[eventType] || ['studentName'];
+  const list = Array.isArray(rawActionParams) ? rawActionParams.map(String).filter(Boolean) : [];
+  if (list.length === 0) return defaults;
+  // Repair legacy workflows created when admin UI hardcoded ["studentName", "courseName"] for all triggers
+  const isLegacyStaticDefault = list.length === 2 && list[0] === 'studentName' && list[1] === 'courseName';
+  if (isLegacyStaticDefault && eventType !== 'NEW_LEAD') {
+    return defaults;
+  }
+  return list;
+}
+
 async function resolveMatchingCrmLead(payload: WorkflowTriggerEvent['payload']): Promise<any | null> {
   try {
     if (payload.leadId) {
@@ -112,9 +143,29 @@ async function executeWorkflowAsync(workflow: any, event: WorkflowTriggerEvent):
                 : configuredActionTemplate;
 
             const isDefaultHelloWorld = templateName === 'hello_world';
-            const rawParams = Array.isArray(action.params) ? action.params : [];
-            const resolvedParams = rawParams
-              .map((p: string) => String(event.payload[p as keyof typeof event.payload] || p))
+            const metaInfo = (event.payload.metadata || {}) as Record<string, any>;
+            if (
+              metaInfo.directWhatsAppSent &&
+              metaInfo.directTemplateName &&
+              templateName === String(metaInfo.directTemplateName).trim()
+            ) {
+              results.push({
+                action: 'SEND_WHATSAPP',
+                skipped: true,
+                templateName,
+                reason: 'Already dispatched by primary lifecycle notification (deduplicated)',
+              });
+              break;
+            }
+            const paramKeys = resolveWorkflowParamKeys(event.eventType, action.params);
+            const resolvedParams = paramKeys
+              .map((key: string) => {
+                const rawVal = event.payload[key as keyof typeof event.payload];
+                if (rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== '') {
+                  return String(rawVal).trim();
+                }
+                return PAYLOAD_FIELD_FALLBACKS[key] ?? key;
+              })
               .filter(Boolean);
 
             const sendRes = await sendWhatsAppNotification({

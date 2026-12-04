@@ -13,6 +13,7 @@ import {
 import { getAdsPerformanceReport } from './adsReporting.service';
 import { logGeminiUsageSafe } from './usageCost.service';
 import { sequelize } from '../config/database';
+import { META_API_VERSIONS } from '../config/metaApiVersions';
 
 // ── RATE LIMITING PER ADMIN (In-Memory) ─────────────────────────────────────
 const rateLimitStore = new Map<string, { count: number; resetAt: number }>();
@@ -186,7 +187,7 @@ export const generateDeterministicReport = (domain: string, data: any, query: st
         .join('\n');
       return (
         `### 📈 Marketing & Advertising Analytics Report\n\n` +
-        `• **Meta Marketing API:** **${m.isLiveConnected ? 'Connected (Live v22.0 API)' : 'Local Attribution Overview'}**\n` +
+        `• **Meta Marketing API:** **${m.isLiveConnected ? `Connected (Live ${META_API_VERSIONS.MARKETING_API} API)` : 'Local Attribution Overview'}**\n` +
         `• **Google Ads:** **${m.googleAdsStatus === 'CONNECTED' ? 'Connected' : 'Configuration Required (Inactive)'}**\n` +
         `• **Total Ad Spend:** **₹${m.totalSpentInr.toLocaleString('en-IN')}**\n` +
         `• **Total Impressions:** **${m.totalImpressions.toLocaleString()}** | **Clicks:** **${m.totalClicks.toLocaleString()}**\n` +
