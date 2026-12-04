@@ -2,6 +2,7 @@ import { Response } from 'express';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { processConsentEvent } from '../services/whatsAppConsent.service';
 import { cancelPreDispatch, forceResolveMessage, placeLegalHold, releaseLegalHold } from '../services/whatsAppAdmin.service';
+import { getWhatsAppThread, sendAdminWhatsAppReply, listWhatsAppTemplates } from '../services/whatsAppChat.service';
 import { sequelize } from '../config/database';
 import { QueryTypes } from 'sequelize';
 
@@ -156,5 +157,78 @@ export async function adminGetQueue(req: AuthRequest, res: Response): Promise<vo
     });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
+  }
+}
+
+export async function adminGetChatThread(req: AuthRequest, res: Response): Promise<void> {
+  if (req.user?.role !== 'admin') {
+    res.status(403).json({ success: false, error: 'FORBIDDEN_ADMIN_REQUIRED' });
+    return;
+  }
+
+  const leadId = req.query.leadId ? String(req.query.leadId).trim() : undefined;
+  const phone = req.query.phone ? String(req.query.phone).trim() : undefined;
+  const limit = req.query.limit ? parseInt(String(req.query.limit), 10) : 60;
+
+  try {
+    const thread = await getWhatsAppThread({ leadId, phoneNumber: phone, limit });
+    res.status(200).json({ success: true, data: thread });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err?.message || 'Failed to load WhatsApp thread' });
+  }
+}
+
+export async function adminSendChatReply(req: AuthRequest, res: Response): Promise<void> {
+  const adminId = req.user?.id;
+  if (!adminId || req.user?.role !== 'admin') {
+    res.status(403).json({ success: false, error: 'FORBIDDEN_ADMIN_REQUIRED' });
+    return;
+  }
+
+  const { leadId, phoneNumber, mode, message, templateName, templateLanguage, bodyParams } = req.body || {};
+  if (!phoneNumber) {
+    res.status(400).json({ success: false, message: 'phoneNumber is required' });
+    return;
+  }
+
+  try {
+    const result = await sendAdminWhatsAppReply({
+      leadId: leadId ? String(leadId) : undefined,
+      phoneNumber: String(phoneNumber),
+      adminId,
+      adminName: (req.user as any)?.name || 'Admin',
+      mode: mode === 'template' ? 'template' : 'text',
+      message,
+      templateName,
+      templateLanguage,
+      bodyParams,
+    });
+
+    if (!result.success) {
+      res.status(400).json({ success: false, message: result.error || 'Failed to queue WhatsApp message' });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      message: mode === 'template' ? 'WhatsApp template queued for delivery!' : 'WhatsApp reply queued for delivery!',
+      queueId: result.queueId,
+    });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err?.message || 'Failed to send WhatsApp reply' });
+  }
+}
+
+export async function adminGetTemplates(req: AuthRequest, res: Response): Promise<void> {
+  if (req.user?.role !== 'admin') {
+    res.status(403).json({ success: false, error: 'FORBIDDEN_ADMIN_REQUIRED' });
+    return;
+  }
+
+  try {
+    const data = await listWhatsAppTemplates();
+    res.status(200).json({ success: true, data });
+  } catch (err: any) {
+    res.status(500).json({ success: false, message: err?.message || 'Failed to fetch templates' });
   }
 }

@@ -618,6 +618,26 @@ export const runAutoMigrations = async (sequelize: Sequelize) => {
       "updatedAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
     );`,
     `CREATE INDEX IF NOT EXISTS "idx_integration_usage_date" ON "IntegrationUsageLogs" ("serviceName", "periodDate");`,
+
+    // --- WHATSAPP TWO-WAY CONVERSATION INBOX & AI BOT THREADS ---
+    `CREATE TABLE IF NOT EXISTS "WhatsAppChatMessages" (
+      "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      "leadId" UUID REFERENCES "CrmLeads"("id") ON DELETE SET NULL,
+      "userId" UUID REFERENCES "Users"("id") ON DELETE SET NULL,
+      "phoneNumber" VARCHAR(24) NOT NULL,
+      "direction" VARCHAR(16) NOT NULL,
+      "senderType" VARCHAR(20) NOT NULL DEFAULT 'USER',
+      "messageType" VARCHAR(24) NOT NULL DEFAULT 'TEXT',
+      "templateName" VARCHAR(120),
+      "body" TEXT NOT NULL,
+      "wamid" VARCHAR(160),
+      "queueId" UUID,
+      "status" VARCHAR(32) DEFAULT 'SENT',
+      "metadata" JSONB DEFAULT '{}'::jsonb,
+      "createdAt" TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT NOW()
+    );`,
+    `CREATE INDEX IF NOT EXISTS "idx_wa_chat_phone_created" ON "WhatsAppChatMessages" ("phoneNumber", "createdAt" DESC);`,
+    `CREATE INDEX IF NOT EXISTS "idx_wa_chat_lead_created" ON "WhatsAppChatMessages" ("leadId", "createdAt" DESC);`,
   ];
 
   try {
