@@ -23,6 +23,51 @@ function formatRelativeTime(date: Date): string {
   return `${diffDays} days ago`;
 }
 
+// Shared helper for sending webinar confirmation WhatsApp (WA_TEMPLATE_WEBINAR_CONFIRMED or fallback)
+function sendWebinarWhatsAppConfirmation(params: {
+  leadId?: string;
+  userId?: string;
+  phoneNumber?: string | null;
+  studentName: string;
+  eventTitle?: string | null;
+  scheduledAt?: Date | string | null;
+  whatsappGroupUrl?: string | null;
+}): { sent: boolean; templateName?: string } {
+  const cleanPhone = (params.phoneNumber || '').trim();
+  if (!cleanPhone) return { sent: false };
+  try {
+    const title = params.eventTitle || DEFAULT_WEBINAR_TITLE;
+    const formattedSchedule = params.scheduledAt
+      ? new Date(params.scheduledAt).toLocaleString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        })
+      : 'Live Session';
+    const tpl = resolveConfiguredWhatsAppTemplate('WA_TEMPLATE_WEBINAR_CONFIRMED', [
+      params.studentName || 'Student',
+      title,
+      formattedSchedule,
+    ]);
+    const whatsappInviteSection = params.whatsappGroupUrl
+      ? `\n\n👉 Join our VIP WhatsApp Community for session materials and reminders:\n${params.whatsappGroupUrl}`
+      : '';
+    sendWhatsAppNotification({
+      leadId: params.leadId,
+      userId: params.userId,
+      phoneNumber: cleanPhone,
+      ...(tpl.templateName
+        ? { templateName: tpl.templateName, parameters: tpl.parameters }
+        : {
+            text: `🎨 *Ravishing Art Hub — Masterclass Seat Reserved!*\n\nHi ${params.studentName}, your seat is officially confirmed for *${title}*!\n\n📅 Date & Time: ${formattedSchedule}${whatsappInviteSection}\n\nSee you in class! ✨`,
+          }),
+    }).catch((err) => console.warn('⚠️ [WhatsApp Webinar Notification Note]:', err?.message));
+    return { sent: true, templateName: tpl.templateName || 'custom_text' };
+  } catch (_) {
+    return { sent: false };
+  }
+}
+
 // Non-blocking workflow dispatch helper so webinar seats are never delayed or broken
 function dispatchWebinarWorkflowSafe(params: {
   userId?: string;
@@ -31,6 +76,8 @@ function dispatchWebinarWorkflowSafe(params: {
   studentPhone?: string;
   webinarTitle?: string | null;
   scheduledAt?: Date | string | null;
+  directWhatsAppSent?: boolean;
+  directTemplateName?: string;
 }): void {
   try {
     dispatchWorkflowEvent({
@@ -42,6 +89,10 @@ function dispatchWebinarWorkflowSafe(params: {
         studentPhone: params.studentPhone || undefined,
         webinarTitle: params.webinarTitle || DEFAULT_WEBINAR_TITLE,
         webinarDate: params.scheduledAt ? new Date(params.scheduledAt).toISOString() : undefined,
+        metadata: {
+          directWhatsAppSent: Boolean(params.directWhatsAppSent),
+          directTemplateName: params.directTemplateName,
+        },
       },
     }).catch(() => {});
   } catch (_) {}
@@ -92,7 +143,7 @@ export const getNextUpcomingWebinar = async (_req: Request, res: Response): Prom
           scheduledAt: targetUtc.toISOString(),
           durationMinutes: 90,
           zoomJoinUrl: 'Emailed directly upon registration',
-          whatsappGroupUrl: 'https://chat.whatsapp.com/sample-art-webinar-vip',
+          whatsappGroupUrl: DEFAULT_WHATSAPP_URL || null,
           totalSeats: 500,
           registeredCount: 0,
           isDefault: true,
@@ -114,7 +165,7 @@ export const getNextUpcomingWebinar = async (_req: Request, res: Response): Prom
         scheduledAt: event.scheduledAt,
         durationMinutes: event.durationMinutes,
         zoomJoinUrl: event.zoomJoinUrl || 'Emailed directly upon registration',
-        whatsappGroupUrl: event.whatsappGroupUrl || 'https://chat.whatsapp.com/sample-art-webinar-vip',
+        whatsappGroupUrl: event.whatsappGroupUrl || DEFAULT_WHATSAPP_URL || null,
         prepVideoUrl: event.prepVideoUrl,
         totalSeats: event.totalSeats,
         registeredCount: regCount,
@@ -185,33 +236,14 @@ export const registerLead = async (req: Request, res: Response): Promise<void> =
     // Fire-and-forget so a slow or failing mail service never delays or breaks the registration.
     sendSeatEmails({ registration, activeEvent }).catch(() => {});
 
-    // Automated WhatsApp Lead & Masterclass Seat Confirmation (uses WA_TEMPLATE_WEBINAR_CONFIRMED when configured)
-    try {
-      if (cleanPhone) {
-        const eventTitle = activeEvent?.title || 'Resin Mastery Masterclass — Live with Vrajangna Patel';
-        const formattedSchedule = activeEvent?.scheduledAt
-          ? new Date(activeEvent.scheduledAt).toLocaleString('en-IN', {
-              timeZone: 'Asia/Kolkata',
-              dateStyle: 'medium',
-              timeStyle: 'short',
-            })
-          : 'Live Session';
-        const tpl = resolveConfiguredWhatsAppTemplate('WA_TEMPLATE_WEBINAR_CONFIRMED', [
-          registration.name || 'Student',
-          eventTitle,
-          formattedSchedule,
-        ]);
-        sendWhatsAppNotification({
-          leadId: registration.id,
-          phoneNumber: cleanPhone,
-          ...(tpl.templateName
-            ? { templateName: tpl.templateName, parameters: tpl.parameters }
-            : {
-                text: `🎨 *Ravishing Art Hub — Masterclass Seat Reserved!*\n\nHi ${registration.name}, your seat is officially confirmed for *${eventTitle}*!\n\n📅 Date & Time: ${formattedSchedule}\n\n👉 Join our VIP WhatsApp Community for session materials and reminders:\n${whatsappUrl}\n\nSee you in class! ✨`,
-              }),
-        }).catch((err) => console.warn('⚠️ [WhatsApp Webinar Notification Note]:', err?.message));
-      }
-    } catch (_) { }
+    const waResult = sendWebinarWhatsAppConfirmation({
+      leadId: registration.id,
+      phoneNumber: cleanPhone,
+      studentName: registration.name,
+      eventTitle: activeEvent?.title,
+      scheduledAt: activeEvent?.scheduledAt,
+      whatsappGroupUrl: whatsappUrl,
+    });
 
     dispatchWebinarWorkflowSafe({
       studentName: registration.name,
@@ -219,6 +251,8 @@ export const registerLead = async (req: Request, res: Response): Promise<void> =
       studentPhone: cleanPhone,
       webinarTitle: activeEvent?.title,
       scheduledAt: activeEvent?.scheduledAt,
+      directWhatsAppSent: waResult.sent,
+      directTemplateName: waResult.templateName,
     });
 
     res.status(200).json({
@@ -382,6 +416,16 @@ export const registerForWebinarEvent = async (req: AuthRequest, res: Response): 
 
     sendSeatEmails({ registration, activeEvent: event }).catch(() => {});
 
+    const studentWaResult = sendWebinarWhatsAppConfirmation({
+      userId,
+      leadId: registration.id,
+      phoneNumber: studentPhone,
+      studentName: registration.name,
+      eventTitle: event.title,
+      scheduledAt: event.scheduledAt,
+      whatsappGroupUrl: event.whatsappGroupUrl || DEFAULT_WHATSAPP_URL || null,
+    });
+
     dispatchWebinarWorkflowSafe({
       userId,
       studentName: registration.name,
@@ -389,6 +433,8 @@ export const registerForWebinarEvent = async (req: AuthRequest, res: Response): 
       studentPhone,
       webinarTitle: event.title,
       scheduledAt: event.scheduledAt,
+      directWhatsAppSent: studentWaResult.sent,
+      directTemplateName: studentWaResult.templateName,
     });
 
     res.status(201).json({

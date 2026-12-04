@@ -5,6 +5,8 @@ import { QueryTypes } from 'sequelize';
 import { normalizeEmail, normalizePhone, detectDuplicatesAndConflicts, logCrmActivity } from './crm.service';
 import { getGraphApiBaseUrl, getInstagramApiBaseUrl } from '../config/metaApiVersions';
 import { dispatchWorkflowEvent } from './workflowEngine.service';
+import { sendWhatsAppNotification } from './whatsAppOutbound.service';
+import { resolveConfiguredWhatsAppTemplate } from './whatsAppChat.service';
 import { logUsageEvent } from './usageCost.service';
 
 export interface MetaLeadFieldData {
@@ -150,6 +152,27 @@ export async function ingestMetaLead(leadData: MetaLeadPayload, pageId?: string)
       null
     );
 
+    let leadWelcomeSent = false;
+    let leadWelcomeTemplate: string | undefined;
+    try {
+      if (newLead.phone && newLead.whatsappOptIn) {
+        const tpl = resolveConfiguredWhatsAppTemplate('WA_TEMPLATE_LEAD_WELCOME', [
+          newLead.fullName || 'Artist',
+          newLead.interestedCourseOrTier || 'Resin Art Masterclass',
+        ]);
+        if (tpl.templateName) {
+          leadWelcomeSent = true;
+          leadWelcomeTemplate = tpl.templateName;
+          sendWhatsAppNotification({
+            leadId: newLead.id,
+            phoneNumber: newLead.phone,
+            templateName: tpl.templateName,
+            parameters: tpl.parameters,
+          }).catch((err) => console.warn('⚠️ [WhatsApp Meta Lead Welcome Note]:', err?.message));
+        }
+      }
+    } catch (_) {}
+
     dispatchWorkflowEvent({
       eventType: 'NEW_LEAD',
       payload: {
@@ -158,6 +181,10 @@ export async function ingestMetaLead(leadData: MetaLeadPayload, pageId?: string)
         studentEmail: newLead.email || undefined,
         studentPhone: newLead.phone || undefined,
         courseName: newLead.interestedCourseOrTier || 'Resin Art Masterclass',
+        metadata: {
+          directWhatsAppSent: leadWelcomeSent,
+          directTemplateName: leadWelcomeTemplate,
+        },
       },
     }).catch(() => {});
 

@@ -5,6 +5,7 @@ import { sendWhatsAppNotification, normalizePhoneNumber } from './whatsAppOutbou
 import { logCrmActivity, normalizeEmail, normalizePhone as normalizeCrmPhone } from './crm.service';
 import { logGeminiUsageSafe } from './usageCost.service';
 import { getWhatsAppApiBaseUrl } from '../config/metaApiVersions';
+import { siteUrl } from './welcomeEmail';
 
 export interface RecordChatMessageParams {
   leadId?: string | null;
@@ -612,9 +613,10 @@ async function generateGeminiWhatsAppReply(
       loadStudentSelfContext(userId),
     ]);
 
+  const baseUrl = siteUrl();
   const webinarLine = nextWebinar
     ? `${nextWebinar.title} on ${new Date(nextWebinar.scheduledAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' })} IST`
-    : 'Upcoming Live Resin Mastery Masterclass — register at https://www.ravishingarthub.com/webinar';
+    : `Upcoming Live Resin Mastery Masterclass — register at ${baseUrl}/webinar`;
 
   if (apiKey) {
     const historySnippet = recentMessages
@@ -626,11 +628,11 @@ async function generateGeminiWhatsAppReply(
 Reply warmly, concisely (3 to 7 short crisp lines ideal for WhatsApp), and accurately ONLY using the live academy database context below.
 
 LIVE ACADEMY CATALOG & LINKS:
-- Website: https://www.ravishingarthub.com
-- Membership & Pricing Page: https://www.ravishingarthub.com/subscribe
-- Next Free Live Webinar: ${webinarLine} (Register: https://www.ravishingarthub.com/webinar)
-- Student Login / Dashboard: https://www.ravishingarthub.com/login
-- New Student Registration: https://www.ravishingarthub.com/register
+- Website: ${baseUrl}
+- Membership & Pricing Page: ${baseUrl}/subscribe
+- Next Free Live Webinar: ${webinarLine} (Register: ${baseUrl}/webinar)
+- Student Login / Dashboard: ${baseUrl}/login
+- New Student Registration: ${baseUrl}/register
 - Membership Tiers (with prices & EMI/installments): ${JSON.stringify(tiers)}
 - Published Courses: ${JSON.stringify(courses.map((c: any) => ({ title: c.title, level: c.levelCode || 'Standalone', price: c.price, validityMonths: c.validityMonths, summary: (c.description || '').slice(0, 140) })))}
 - Active Special Offers: ${JSON.stringify(activeOffers)}
@@ -688,21 +690,21 @@ RULES:
     const instText = studentContext.pendingInstallments?.length
       ? `\nPending EMI: ₹${studentContext.pendingInstallments[0].amountInr} due ${studentContext.pendingInstallments[0].nextDueDate || 'soon'}`
       : '';
-    return `Hi ${studentContext.name}! 🎨 Your current membership is *${studentContext.membershipLevel}* (${studentContext.enrolledCourses?.length || 0} courses unlocked).${instText}\n\nOpen your dashboard: https://www.ravishingarthub.com/student/dashboard`;
+    return `Hi ${studentContext.name}! 🎨 Your current membership is *${studentContext.membershipLevel}* (${studentContext.enrolledCourses?.length || 0} courses unlocked).${instText}\n\nOpen your dashboard: ${baseUrl}/student/dashboard`;
   }
 
   if (/fee|price|cost|kit|course|tier|level|l0|l1|l2|l3|emi|installment/.test(lower)) {
     const tierSummary = tiers.length
       ? tiers.map((t: any) => `• *${t.name}* (${t.code}): ${t.price || 'See plans'}${t.installmentsEnabled ? ' (Installments available)' : ''}`).join('\n')
-      : '• Explore our certified Resin & Traditional Art tiers at https://www.ravishingarthub.com/subscribe';
-    return `Hi ${senderName || 'there'}! ✨ Here are our current *Ravishing Art Hub* programs:\n${tierSummary}\n\nExplore plans: https://www.ravishingarthub.com/subscribe\nOr reply *CALL* to request a callback from our counselor!`;
+      : `• Explore our certified Resin & Traditional Art tiers at ${baseUrl}/subscribe`;
+    return `Hi ${senderName || 'there'}! ✨ Here are our current *Ravishing Art Hub* programs:\n${tierSummary}\n\nExplore plans: ${baseUrl}/subscribe\nOr reply *CALL* to request a callback from our counselor!`;
   }
 
   if (/webinar|class|live|workshop|demo|session|zoom/.test(lower)) {
-    return `Hi ${senderName || 'there'}! 🎨 Our next live masterclass is *${webinarLine}*.\n\nReserve your free seat here:\nhttps://www.ravishingarthub.com/webinar`;
+    return `Hi ${senderName || 'there'}! 🎨 Our next live masterclass is *${webinarLine}*.\n\nReserve your free seat here:\n${baseUrl}/webinar`;
   }
 
-  return `Hi ${senderName || 'there'}! 🎨 Welcome to *Ravishing Art Hub*.\n\n• Next Live Masterclass: ${webinarLine}\n• Free Webinar: https://www.ravishingarthub.com/webinar\n• Courses & Membership Pricing: https://www.ravishingarthub.com/subscribe\n• Student Login: https://www.ravishingarthub.com/login\n\nAsk me anything about our courses, fees, EMI plans, or reply *CALL* for a counselor callback!`;
+  return `Hi ${senderName || 'there'}! 🎨 Welcome to *Ravishing Art Hub*.\n\n• Next Live Masterclass: ${webinarLine}\n• Free Webinar: ${baseUrl}/webinar\n• Courses & Membership Pricing: ${baseUrl}/subscribe\n• Student Login: ${baseUrl}/login\n\nAsk me anything about our courses, fees, EMI plans, or reply *CALL* for a counselor callback!`;
 }
 
 /**
