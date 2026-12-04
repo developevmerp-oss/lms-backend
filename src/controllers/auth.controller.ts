@@ -3,6 +3,8 @@ import bcrypt from 'bcrypt';
 import jwt from 'jsonwebtoken';
 import db from '../models';
 import { sendWhatsAppNotification } from '../services/whatsAppOutbound.service';
+import { resolveConfiguredWhatsAppTemplate } from '../services/whatsAppChat.service';
+import { dispatchWorkflowEvent } from '../services/workflowEngine.service';
 import { sendPasswordResetOtpEmail } from '../services/email.service';
 import { sendStudentWelcomeEmail } from '../services/welcomeEmail';
 
@@ -66,15 +68,34 @@ export const register = async (req: Request, res: Response): Promise<any> => {
       { expiresIn: '30d' }
     );
 
-    // Automated WhatsApp Welcome Notification
+    // Automated WhatsApp Welcome Notification (uses WA_TEMPLATE_STUDENT_WELCOME when approved & configured)
     try {
       if (user.phone) {
+        const tpl = resolveConfiguredWhatsAppTemplate('WA_TEMPLATE_STUDENT_WELCOME', [user.name || 'Student']);
         sendWhatsAppNotification({
           userId: user.id,
           phoneNumber: user.phone,
-          text: `🎨 *Welcome to Ravishing Art Hub!*\n\nHi ${user.name}, your student account has been created successfully!\n\nAccess your courses, dashboard, and daily art routine here:\nhttps://www.ravishingarthub.com/login\n\nEmail: ${user.email}\n\nHappy Learning & Creating! ✨`,
+          ...(tpl.templateName
+            ? { templateName: tpl.templateName, parameters: tpl.parameters }
+            : {
+                text: `🎨 *Welcome to Ravishing Art Hub!*\n\nHi ${user.name}, your student account has been created successfully!\n\nAccess your courses, dashboard, and daily art routine here:\nhttps://www.ravishingarthub.com/login\n\nEmail: ${user.email}\n\nHappy Learning & Creating! ✨`,
+              }),
         }).catch((err) => console.warn('⚠️ [WhatsApp Welcome Notification Note]:', err?.message));
       }
+    } catch (_) {}
+
+    // Non-blocking Automation Workflow (STUDENT_SIGNUP)
+    try {
+      dispatchWorkflowEvent({
+        eventType: 'STUDENT_SIGNUP',
+        payload: {
+          userId: user.id,
+          studentName: user.name,
+          studentEmail: user.email,
+          studentPhone: user.phone || undefined,
+          tierName: user.membershipLevel,
+        },
+      }).catch(() => {});
     } catch (_) {}
 
     res.status(201).json({

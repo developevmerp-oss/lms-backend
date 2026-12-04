@@ -3,6 +3,7 @@ import { computeCanonicalSemanticIdentity, verifyMetaWebhookSignature } from '..
 import { intakeWebhookPayload } from '../services/whatsAppReceipt.service';
 import { processConsentEvent } from '../services/whatsAppConsent.service';
 import { reconcileInboundTelemetry } from '../services/whatsAppTelemetry.service';
+import { handleInboundWhatsAppMessage } from '../services/whatsAppChat.service';
 import { sequelize } from '../config/database';
 import { QueryTypes } from 'sequelize';
 
@@ -116,6 +117,12 @@ export async function handleWebhook(req: Request, res: Response): Promise<void> 
                 else if (status === 'failed') eventType = 'WEBHOOK_FAILED';
 
                 await reconcileInboundTelemetry(targetQueueId, wamid, eventType, undefined, err);
+                const msgStatus =
+                  status === 'delivered' ? 'DELIVERED' : status === 'read' ? 'READ' : status === 'failed' ? 'FAILED' : 'SENT';
+                sequelize.query(
+                  `UPDATE "WhatsAppChatMessages" SET "status" = :msgStatus WHERE "wamid" = :wamid OR "queueId" = :targetQueueId;`,
+                  { replacements: { msgStatus, wamid, targetQueueId }, type: QueryTypes.UPDATE }
+                ).catch(() => {});
               }
             } catch (statusErr: any) {
               console.warn('[Webhook Status Process Note]:', statusErr.message);
@@ -123,17 +130,25 @@ export async function handleWebhook(req: Request, res: Response): Promise<void> 
           }
         }
 
-        // 2. Process Inbound Messages (User STOP / START opt-out/opt-in)
+        // 2. Process Inbound Messages (Compliance STOP/START + AI Auto-Responder + Inbox Persistence)
         if (val.messages && Array.isArray(val.messages)) {
+          const contacts: any[] = Array.isArray(val.contacts) ? val.contacts : [];
           for (const msg of val.messages) {
             const from = msg.from; // Phone number
-            const text = msg.text?.body?.trim().toUpperCase();
+            const rawText =
+              msg.text?.body?.trim() ||
+              msg.button?.text?.trim() ||
+              msg.interactive?.button_reply?.title?.trim() ||
+              msg.interactive?.list_reply?.title?.trim() ||
+              '';
+            const upperText = rawText.toUpperCase();
             const timestamp = msg.timestamp ? parseInt(msg.timestamp, 10) : undefined;
             const messageId = msg.id;
+            const contactProfile = contacts.find((c: any) => c.wa_id === from)?.profile?.name;
 
-            if (from && text) {
+            if (from && rawText) {
               const formattedPhone = from.startsWith('+') ? from : `+${from}`;
-              if (text === 'STOP' || text === 'UNSUBSCRIBE') {
+              if (upperText === 'STOP' || upperText === 'UNSUBSCRIBE') {
                 await processConsentEvent({
                   rawPhone: formattedPhone,
                   eventType: 'STOP',
@@ -142,7 +157,7 @@ export async function handleWebhook(req: Request, res: Response): Promise<void> 
                   providerEventId: messageId,
                 });
                 console.log(`🛑 User express STOP recorded for ${formattedPhone}`);
-              } else if (text === 'START' || text === 'SUBSCRIBE' || text === 'OPTIN') {
+              } else if (upperText === 'START' || upperText === 'SUBSCRIBE' || upperText === 'OPTIN') {
                 await processConsentEvent({
                   rawPhone: formattedPhone,
                   eventType: 'START',
@@ -152,6 +167,15 @@ export async function handleWebhook(req: Request, res: Response): Promise<void> 
                 });
                 console.log(`✅ User express START re-opt-in recorded for ${formattedPhone}`);
               }
+
+              // Persist inbound message in CRM WhatsApp thread & trigger Gemini AI auto-reply (skips STOP/START & opted-out users)
+              await handleInboundWhatsAppMessage({
+                rawPhone: formattedPhone,
+                inboundText: rawText,
+                messageId,
+                senderName: contactProfile,
+                timestamp,
+              }).catch((inErr: any) => console.warn('[Webhook Inbound Chat Note]:', inErr?.message));
             }
           }
         }

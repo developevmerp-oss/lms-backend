@@ -3,6 +3,7 @@ import { Op } from 'sequelize';
 import db from '../models';
 import { AuthRequest } from '../middleware/auth.middleware';
 import { clearLevelTierCache } from './dashboard.controller';
+import { sendWhatsAppNotification } from '../services/whatsAppOutbound.service';
 
 const { User, Skill, Badge, UserBadge, Portfolio, Milestone, SalesRecord, Course, UserCourse, Notification, CommunityWin, LevelTier, Submission, ClassAttendance, WebinarRegistration } = db;
 
@@ -993,17 +994,30 @@ export const getRevenueByTier = async (req: AuthRequest, res: Response): Promise
 // SEND targeted broadcast notification (all, L0, L1, L2, L3, webinar)
 export const broadcastNotification = async (req: AuthRequest, res: Response): Promise<any> => {
   try {
-    const { title, message, targetAudience, type, link } = req.body;
+    const {
+      title,
+      message,
+      targetAudience,
+      type,
+      link,
+      sendWhatsApp,
+      whatsAppTemplateName,
+      whatsAppTemplateLanguage,
+      whatsAppCustomParams,
+      whatsAppIncludeTitle,
+    } = req.body;
 
     if (!title || !message) {
       return res.status(400).json({ message: 'Title and message are required' });
     }
 
+    const userAttributes = sendWhatsApp ? ['id', 'name', 'phone'] : ['id'];
+
     let targetUsers: any[] = [];
     if (targetAudience === 'all' || !targetAudience) {
       targetUsers = await User.findAll({
         where: { role: 'student' },
-        attributes: ['id'],
+        attributes: userAttributes,
       });
     } else if (String(targetAudience).toLowerCase() === 'standalone') {
       // Find all standalone courses (courses with no levelCode or NONE or blank)
@@ -1043,7 +1057,7 @@ export const broadcastNotification = async (req: AuthRequest, res: Response): Pr
           role: 'student',
           [Op.or]: orConditions,
         },
-        attributes: ['id'],
+        attributes: userAttributes,
       });
     } else if (String(targetAudience).toLowerCase().startsWith('course_')) {
       const courseId = targetAudience.replace(/^course_/i, '');
@@ -1058,7 +1072,7 @@ export const broadcastNotification = async (req: AuthRequest, res: Response): Pr
           role: 'student',
           id: { [Op.in]: enrolledUserIds },
         },
-        attributes: ['id'],
+        attributes: userAttributes,
       });
     } else if (targetAudience === 'general') {
       // Students who have GENERAL, null, empty, or no specific level
@@ -1072,7 +1086,7 @@ export const broadcastNotification = async (req: AuthRequest, res: Response): Pr
             { membershipLevel: { [Op.iLike]: '%general%' } },
           ],
         },
-        attributes: ['id'],
+        attributes: userAttributes,
       });
     } else if (targetAudience === 'webinar') {
       // Find students who registered for a webinar or have webinar-tagged level
@@ -1100,7 +1114,7 @@ export const broadcastNotification = async (req: AuthRequest, res: Response): Pr
           role: 'student',
           [Op.or]: orConditions,
         },
-        attributes: ['id'],
+        attributes: userAttributes,
       });
     } else {
       // Dynamic level check: targetAudience is any configured level code (e.g. L0, L1, L2, L3, L3+, L4, L6, etc.)
@@ -1112,7 +1126,7 @@ export const broadcastNotification = async (req: AuthRequest, res: Response): Pr
             { membershipLevel: { [Op.iLike]: `%${targetAudience}%` } },
           ],
         },
-        attributes: ['id'],
+        attributes: userAttributes,
       });
     }
 
@@ -1135,9 +1149,56 @@ export const broadcastNotification = async (req: AuthRequest, res: Response): Pr
 
     await Notification.bulkCreate(notificationsToCreate);
 
+    let whatsAppQueued = 0;
+    let whatsAppSkippedNoPhone = 0;
+
+    if (sendWhatsApp) {
+      const tplName = String(whatsAppTemplateName || 'hello_world').trim();
+      const tplLang = String(whatsAppTemplateLanguage || 'en_US').trim();
+      const extraParams: string[] = Array.isArray(whatsAppCustomParams)
+        ? whatsAppCustomParams.map((v: any) => String(v || '').trim()).filter(Boolean)
+        : String(whatsAppCustomParams || '')
+            .split(',')
+            .map((v) => v.trim())
+            .filter(Boolean);
+
+      for (const u of targetUsers) {
+        if (!u.phone) {
+          whatsAppSkippedNoPhone++;
+          continue;
+        }
+        const bodyParams: string[] = [];
+        if (tplName !== 'hello_world') {
+          if (whatsAppIncludeTitle !== false) {
+            bodyParams.push(u.name || 'Student');
+            if (whatsAppIncludeTitle) bodyParams.push(String(title).trim());
+          }
+          bodyParams.push(...extraParams);
+        }
+        const components =
+          tplName !== 'hello_world' && bodyParams.length > 0
+            ? [{ type: 'body', parameters: bodyParams.map((textVal) => ({ type: 'text', text: textVal })) }]
+            : [];
+
+        sendWhatsAppNotification({
+          userId: u.id,
+          phoneNumber: u.phone,
+          templateName: tplName,
+          templateLanguage: tplLang,
+          parameters: components.length > 0 ? { components } : {},
+          senderType: 'ADMIN',
+        }).catch(() => {});
+        whatsAppQueued++;
+      }
+    }
+
     return res.status(200).json({
-      message: `Notification broadcasted successfully to ${notificationsToCreate.length} students (${targetAudience})!`,
+      message: sendWhatsApp
+        ? `Broadcast sent to ${notificationsToCreate.length} students (${whatsAppQueued} queued on WhatsApp${whatsAppSkippedNoPhone > 0 ? `, ${whatsAppSkippedNoPhone} skipped without phone` : ''})!`
+        : `Notification broadcasted successfully to ${notificationsToCreate.length} students (${targetAudience})!`,
       count: notificationsToCreate.length,
+      whatsAppQueued,
+      whatsAppSkippedNoPhone,
     });
   } catch (error: any) {
     console.error('Error broadcasting notification:', error);

@@ -1,6 +1,6 @@
 import db from '../models';
 import { sendWhatsAppNotification, normalizePhoneNumber } from './whatsAppOutbound.service';
-import { logCrmActivity } from './crm.service';
+import { logCrmActivity, normalizeEmail, normalizePhone } from './crm.service';
 
 export interface WorkflowTriggerEvent {
   eventType: 'NEW_LEAD' | 'PAYMENT_COMPLETED' | 'INSTALLMENT_DUE' | 'WEBINAR_REGISTRATION' | 'STUDENT_SIGNUP';
@@ -50,19 +50,67 @@ export async function dispatchWorkflowEvent(event: WorkflowTriggerEvent): Promis
   }
 }
 
+const TRIGGER_ENV_TEMPLATE_MAP: Record<string, string> = {
+  NEW_LEAD: 'WA_TEMPLATE_LEAD_WELCOME',
+  STUDENT_SIGNUP: 'WA_TEMPLATE_STUDENT_WELCOME',
+  WEBINAR_REGISTRATION: 'WA_TEMPLATE_WEBINAR_CONFIRMED',
+  PAYMENT_COMPLETED: 'WA_TEMPLATE_PAYMENT_CONFIRMED',
+  INSTALLMENT_DUE: 'WA_TEMPLATE_INSTALLMENT_REMINDER',
+};
+
+async function resolveMatchingCrmLead(payload: WorkflowTriggerEvent['payload']): Promise<any | null> {
+  try {
+    if (payload.leadId) {
+      const byPk = await db.CrmLead.findByPk(payload.leadId);
+      if (byPk) return byPk;
+    }
+    if (payload.userId) {
+      const byStudent = await db.CrmLead.findOne({ where: { convertedStudentId: payload.userId } });
+      if (byStudent) return byStudent;
+    }
+    const normEmail = normalizeEmail(payload.studentEmail);
+    if (normEmail) {
+      const byEmail = await db.CrmLead.findOne({ where: { normalizedEmail: normEmail } });
+      if (byEmail) return byEmail;
+    }
+    const normPhone = normalizePhone(payload.studentPhone);
+    if (normPhone) {
+      const byPhone = await db.CrmLead.findOne({ where: { normalizedPhone: normPhone } });
+      if (byPhone) return byPhone;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 async function executeWorkflowAsync(workflow: any, event: WorkflowTriggerEvent): Promise<void> {
   const triggerEntityId = event.payload.leadId || event.payload.userId || event.payload.paymentId || null;
 
   try {
     const actions = workflow.actions || [];
     const results: any[] = [];
+    let cachedLead: any | undefined;
+    const getLead = async () => {
+      if (cachedLead === undefined) {
+        cachedLead = await resolveMatchingCrmLead(event.payload);
+      }
+      return cachedLead;
+    };
 
     for (const action of actions) {
       switch (action.type) {
         case 'SEND_WHATSAPP': {
           const recipientPhone = event.payload.studentPhone;
           if (recipientPhone) {
-            const templateName = (action.templateName || 'hello_world').trim();
+            const envOverrideKey = TRIGGER_ENV_TEMPLATE_MAP[event.eventType];
+            const envTemplateName = envOverrideKey ? String(process.env[envOverrideKey] || '').trim() : '';
+            const configuredActionTemplate = (action.templateName || 'hello_world').trim();
+            const templateName =
+              configuredActionTemplate === 'hello_world' && envTemplateName
+                ? envTemplateName
+                : configuredActionTemplate;
+
             const isDefaultHelloWorld = templateName === 'hello_world';
             const rawParams = Array.isArray(action.params) ? action.params : [];
             const resolvedParams = rawParams
@@ -95,37 +143,40 @@ async function executeWorkflowAsync(workflow: any, event: WorkflowTriggerEvent):
         }
 
         case 'ASSIGN_LEAD': {
-          if (event.payload.leadId && action.assignedAdminId) {
-            const lead = await db.CrmLead.findByPk(event.payload.leadId);
-            if (lead) {
-              const admin = await db.User.findByPk(action.assignedAdminId);
-              await lead.update({
-                assignedAdminId: action.assignedAdminId,
-                assignedAdminName: admin ? admin.name : 'Assigned Staff',
-              });
-              await logCrmActivity(
-                lead.id,
-                'lead_assigned',
-                'Workflow Auto-Assignment',
-                `Workflow "${workflow.name}" auto-assigned lead to ${admin ? admin.name : 'Staff'}`,
-                null
-              );
-              results.push({ action: 'ASSIGN_LEAD', leadId: lead.id, assignedTo: admin?.name });
-            }
+          const lead = await getLead();
+          if (lead && action.assignedAdminId) {
+            const admin = await db.User.findByPk(action.assignedAdminId);
+            await lead.update({
+              assignedAdminId: action.assignedAdminId,
+              assignedAdminName: admin ? admin.name : 'Assigned Staff',
+            });
+            await logCrmActivity(
+              lead.id,
+              'lead_assigned',
+              'Workflow Auto-Assignment',
+              `Workflow "${workflow.name}" auto-assigned lead to ${admin ? admin.name : 'Staff'}`,
+              null
+            );
+            results.push({ action: 'ASSIGN_LEAD', leadId: lead.id, assignedTo: admin?.name });
+          } else {
+            results.push({ action: 'ASSIGN_LEAD', skipped: true, reason: 'No matching CRM lead or assignedAdminId' });
           }
           break;
         }
 
         case 'LOG_CRM_NOTE': {
-          if (event.payload.leadId) {
+          const lead = await getLead();
+          if (lead) {
             await logCrmActivity(
-              event.payload.leadId,
+              lead.id,
               'notes_added',
               action.noteTitle || 'Automated Workflow Action',
               action.noteBody || `Triggered by workflow: ${workflow.name}`,
               null
             );
-            results.push({ action: 'LOG_CRM_NOTE', success: true });
+            results.push({ action: 'LOG_CRM_NOTE', leadId: lead.id, success: true });
+          } else {
+            results.push({ action: 'LOG_CRM_NOTE', skipped: true, reason: 'No matching CRM lead found' });
           }
           break;
         }
