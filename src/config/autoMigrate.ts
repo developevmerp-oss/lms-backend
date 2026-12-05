@@ -1,4 +1,4 @@
-import { Sequelize } from 'sequelize';
+  import { Sequelize } from 'sequelize';
 import crypto from 'crypto';
 
 /**
@@ -40,6 +40,25 @@ export const runAutoMigrations = async (sequelize: Sequelize) => {
     `CREATE INDEX IF NOT EXISTS "idx_attendance_user" ON "ClassAttendances" ("userId");`,
     `CREATE INDEX IF NOT EXISTS "idx_liveclass_scheduled" ON "LiveClasses" ("scheduledAt");`,
 
+    // --- REWARD REDEMPTIONS TABLE ---
+    `CREATE TABLE IF NOT EXISTS "RewardRedemptions" (
+      "id" UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      "userId" UUID NOT NULL,
+      "rewardId" UUID NOT NULL,
+      "rewardTitle" VARCHAR(255) NOT NULL,
+      "pointCost" INTEGER NOT NULL DEFAULT 0,
+      "status" VARCHAR(30) NOT NULL DEFAULT 'pending',
+      "adminNotes" TEXT,
+      "isReadByAdmin" BOOLEAN NOT NULL DEFAULT false,
+      "fulfilledAt" TIMESTAMP WITH TIME ZONE,
+      "createdAt" TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+      "updatedAt" TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+    );`,
+    `CREATE INDEX IF NOT EXISTS "idx_reward_redemptions_user" ON "RewardRedemptions" ("userId");`,
+    `CREATE INDEX IF NOT EXISTS "idx_reward_redemptions_reward" ON "RewardRedemptions" ("rewardId");`,
+    `CREATE INDEX IF NOT EXISTS "idx_reward_redemptions_status" ON "RewardRedemptions" ("status");`,
+    `CREATE INDEX IF NOT EXISTS "idx_reward_redemptions_unread" ON "RewardRedemptions" ("isReadByAdmin");`,
+
     // --- USERS TABLE SOFT DELETE & PASSWORD RESET ---
     `ALTER TABLE "Users" ADD COLUMN IF NOT EXISTS "deletedAt" TIMESTAMP WITH TIME ZONE;`,
     `ALTER TABLE "Users" ADD COLUMN IF NOT EXISTS "resetPasswordOtp" VARCHAR(10);`,
@@ -73,6 +92,17 @@ export const runAutoMigrations = async (sequelize: Sequelize) => {
     `ALTER TABLE "Chapters" ALTER COLUMN "videoUrl" TYPE TEXT;`,
     `ALTER TABLE "Chapters" ALTER COLUMN "pdfUrl" TYPE TEXT;`,
     `ALTER TABLE "Chapters" ALTER COLUMN "title" TYPE TEXT;`,
+
+    // --- LEVEL OFFERS TABLE ---
+    `ALTER TABLE "LevelOffers" ADD COLUMN IF NOT EXISTS "imageUrl" TEXT;`,
+
+    // --- SALES RECORDS TABLE ---
+    `ALTER TABLE "SalesRecords" ADD COLUMN IF NOT EXISTS "imageUrl" TEXT;`,
+    `ALTER TABLE "SalesRecords" ADD COLUMN IF NOT EXISTS "status" VARCHAR(30) DEFAULT 'approved';`,
+
+    // --- CERTIFICATES TABLE ---
+    `ALTER TABLE "Certificates" ALTER COLUMN "courseId" DROP NOT NULL;`,
+    `ALTER TABLE "Certificates" ADD COLUMN IF NOT EXISTS "levelCode" VARCHAR(50);`,
 
     // --- LEVEL TIERS TABLE ---
     `CREATE TABLE IF NOT EXISTS "LevelTiers" (
