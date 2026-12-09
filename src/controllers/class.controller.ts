@@ -116,10 +116,23 @@ export const getAllClasses = async (req: AuthRequest, res: Response): Promise<an
       });
     }
 
+    const nowMs = Date.now();
+    const expiredClassIds: string[] = [];
+
     // Format output with student-specific attendance flag
     const formatted = classes.map((cls: any) => {
       const attendances = cls.attendances || [];
       const userAttendance = userId ? attendances.find((a: any) => a.userId === userId) : null;
+      const startMs = new Date(cls.scheduledAt).getTime();
+      const durationMs = (Number(cls.durationMinutes) || 60) * 60 * 1000;
+      const isExpired =
+        (cls.status === 'upcoming' || cls.status === 'live') &&
+        !isNaN(startMs) &&
+        nowMs > startMs + durationMs;
+
+      if (isExpired) {
+        expiredClassIds.push(cls.id);
+      }
 
       return {
         id: cls.id,
@@ -130,7 +143,7 @@ export const getAllClasses = async (req: AuthRequest, res: Response): Promise<an
         meetingUrl: cls.meetingUrl,
         recordingUrl: cls.recordingUrl,
         targetLevel: cls.targetLevel,
-        status: cls.status,
+        status: isExpired ? 'completed' : cls.status,
         instructor: cls.instructor,
         totalAttendees: attendances.length,
         attendees: attendances.map((a: any) => ({
@@ -147,6 +160,13 @@ export const getAllClasses = async (req: AuthRequest, res: Response): Promise<an
       };
     });
 
+    if (expiredClassIds.length > 0) {
+      await LiveClass.update(
+        { status: 'completed' },
+        { where: { id: { [Op.in]: expiredClassIds } } }
+      );
+    }
+
     return res.status(200).json({ success: true, data: formatted });
   } catch (error: any) {
     console.error('Error fetching live classes:', error);
@@ -161,6 +181,14 @@ export const createClass = async (req: AuthRequest, res: Response): Promise<any>
 
     if (!title || !scheduledAt) {
       return res.status(400).json({ message: 'Class title and scheduled date/time are required' });
+    }
+
+    const scheduledDate = new Date(scheduledAt);
+    if (isNaN(scheduledDate.getTime())) {
+      return res.status(400).json({ message: 'Invalid scheduled date/time' });
+    }
+    if (scheduledDate.getTime() < Date.now() - 60 * 1000) {
+      return res.status(400).json({ message: 'Scheduled date and time cannot be in the past' });
     }
 
     const newClass = await LiveClass.create({
@@ -236,6 +264,18 @@ export const updateClass = async (req: AuthRequest, res: Response): Promise<any>
     const liveClass = await LiveClass.findByPk(classId);
     if (!liveClass) return res.status(404).json({ message: 'Live class not found' });
 
+    const endMs = new Date(liveClass.scheduledAt).getTime() + (Number(liveClass.durationMinutes) || 60) * 60 * 1000;
+    const isCompletedClass =
+      liveClass.status === 'completed' ||
+      ((liveClass.status === 'upcoming' || liveClass.status === 'live') && !isNaN(endMs) && Date.now() > endMs);
+
+    if (isCompletedClass) {
+      if (liveClass.status !== 'completed') {
+        await liveClass.update({ status: 'completed' });
+      }
+      return res.status(400).json({ message: 'Completed live classes cannot be edited.' });
+    }
+
     await liveClass.update({
       title: title !== undefined ? title.trim() : liveClass.title,
       description: description !== undefined ? description : liveClass.description,
@@ -307,6 +347,18 @@ export const deleteClass = async (req: AuthRequest, res: Response): Promise<any>
     const { classId } = req.params;
     const liveClass = await LiveClass.findByPk(classId);
     if (!liveClass) return res.status(404).json({ message: 'Live class not found' });
+
+    const endMs = new Date(liveClass.scheduledAt).getTime() + (Number(liveClass.durationMinutes) || 60) * 60 * 1000;
+    const isCompletedClass =
+      liveClass.status === 'completed' ||
+      ((liveClass.status === 'upcoming' || liveClass.status === 'live') && !isNaN(endMs) && Date.now() > endMs);
+
+    if (isCompletedClass) {
+      if (liveClass.status !== 'completed') {
+        await liveClass.update({ status: 'completed' });
+      }
+      return res.status(400).json({ message: 'Completed live classes cannot be edited.' });
+    }
 
     // Do NOT delete ClassAttendance rows! Mark class as deleted so history is preserved.
     await liveClass.update({ status: 'deleted' });
