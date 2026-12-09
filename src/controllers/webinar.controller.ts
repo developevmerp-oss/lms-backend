@@ -316,11 +316,35 @@ export const getAllWebinarEvents = async (req: AuthRequest, res: Response): Prom
       });
     }
 
-    const data = events.map((e: any) => ({
-      ...e.toJSON(),
-      attendeesCount: e.registrations ? e.registrations.length : 0,
-      isRegistered: registeredEventIds.has(String(e.id)),
-    }));
+    const nowMs = Date.now();
+    const expiredWebinarIds: string[] = [];
+
+    const data = events.map((e: any) => {
+      const startMs = new Date(e.scheduledAt).getTime();
+      const durationMs = (Number(e.durationMinutes) || 90) * 60 * 1000;
+      const isExpired =
+        (e.status === 'upcoming' || e.status === 'live') &&
+        !isNaN(startMs) &&
+        nowMs > startMs + durationMs;
+
+      if (isExpired) {
+        expiredWebinarIds.push(e.id);
+      }
+
+      return {
+        ...e.toJSON(),
+        status: isExpired ? 'completed' : e.status,
+        attendeesCount: e.registrations ? e.registrations.length : 0,
+        isRegistered: registeredEventIds.has(String(e.id)),
+      };
+    });
+
+    if (expiredWebinarIds.length > 0) {
+      await WebinarEvent.update(
+        { status: 'completed' },
+        { where: { id: { [Op.in]: expiredWebinarIds } } }
+      );
+    }
 
     res.status(200).json({ success: true, data });
   } catch (error: any) {
@@ -369,10 +393,11 @@ export const registerForWebinarEvent = async (req: AuthRequest, res: Response): 
       return;
     }
 
-    const { name, email, phone, city, challenge } = req.body || {};
-    const targetEmail = String(email || userEmail).trim().toLowerCase();
+    const { name, phone, city, challenge } = req.body || {};
+    const targetEmail = userEmail;
     const studentName = String(name || userRecord?.name || 'Student').trim();
-    const studentPhone = String(phone || userRecord?.phone || '').trim();
+    const profilePhone = userRecord?.phone ? String(userRecord.phone).trim() : '';
+    const studentPhone = profilePhone || String(phone || '').trim();
     const studentCity = city !== undefined ? (String(city).trim() || null) : (userRecord?.city || null);
     const studentChallenge = challenge !== undefined ? (String(challenge).trim() || null) : null;
 
@@ -469,10 +494,16 @@ export const createWebinarEvent = async (req: Request, res: Response): Promise<v
       return;
     }
 
+    const parsedScheduledAt = parseWebinarDate(scheduledAt);
+    if (isNaN(parsedScheduledAt.getTime()) || parsedScheduledAt.getTime() < Date.now() - 60 * 1000) {
+      res.status(400).json({ success: false, message: 'Webinar scheduled date and time cannot be in the past.' });
+      return;
+    }
+
     const event = await WebinarEvent.create({
       title: title || 'Resin Mastery Masterclass — Live with Vrajangna Patel',
       description,
-      scheduledAt: parseWebinarDate(scheduledAt),
+      scheduledAt: parsedScheduledAt,
       durationMinutes: durationMinutes ? parseInt(durationMinutes, 10) : 90,
       zoomJoinUrl,
       whatsappGroupUrl,
@@ -496,6 +527,20 @@ export const updateWebinarEvent = async (req: Request, res: Response): Promise<v
 
     if (!event) {
       res.status(404).json({ success: false, message: 'Webinar event not found' });
+      return;
+    }
+
+    const eventMs = new Date(event.scheduledAt).getTime();
+    const durationMs = (Number(event.durationMinutes) || 90) * 60 * 1000;
+    const isCompletedWebinar =
+      event.status === 'completed' ||
+      ((event.status === 'upcoming' || event.status === 'live') && !isNaN(eventMs) && Date.now() > eventMs + durationMs);
+
+    if (isCompletedWebinar) {
+      if (event.status !== 'completed') {
+        await event.update({ status: 'completed' });
+      }
+      res.status(400).json({ success: false, message: 'Completed webinars cannot be edited.' });
       return;
     }
 

@@ -16,12 +16,17 @@ export const processStudentStreakAndWeekStatus = async (student: any): Promise<{
   yesterday.setDate(now.getDate() - 1);
   const yesterdayStr = yesterday.toISOString().split('T')[0];
 
-  // Current active history array
+  // Current active history array (only days where daily habits were completed)
   let activeHistory: string[] = Array.isArray(student.activeDaysHistory) ? student.activeDaysHistory : [];
+  const completedToday = student.lastRoutineDate === todayStr;
 
-  // Ensure today's login/activity is recorded in active history
-  if (!activeHistory.includes(todayStr)) {
-    activeHistory = [...activeHistory, todayStr];
+  if (completedToday) {
+    if (!activeHistory.includes(todayStr)) {
+      activeHistory = [...activeHistory, todayStr];
+    }
+  } else {
+    // Do not mark today as active/completed until the student completes their daily habits
+    activeHistory = activeHistory.filter((d) => d !== todayStr);
   }
 
   // Find most recent active date prior to today
@@ -31,18 +36,18 @@ export const processStudentStreakAndWeekStatus = async (student: any): Promise<{
 
   let currentStreak = student.streak || 0;
 
-  if (pastActiveDates.length === 0) {
-    // Brand new or 1st active day
-    currentStreak = 1;
+  if (!student.lastRoutineDate) {
+    // Student has not completed any daily habit yet
+    currentStreak = 0;
+  } else if (completedToday) {
+    if (currentStreak === 0) currentStreak = 1;
   } else {
     const lastActiveDate = pastActiveDates[0];
-    if (lastActiveDate === yesterdayStr) {
-      // Consecutive day! Keep current streak (or 1 if was 0)
-      if (currentStreak === 0) currentStreak = 1;
-    } else if (lastActiveDate < yesterdayStr) {
-      // MISSED 1 OR MORE DAYS! Reset streak back to 1 for today!
-      currentStreak = 1;
+    if (!lastActiveDate || lastActiveDate < yesterdayStr) {
+      // Missed yesterday (or no prior habit completion): streak resets to 0 until today's habits are done
+      currentStreak = 0;
     }
+    // If lastActiveDate === yesterdayStr, keep currentStreak intact while today is pending
   }
 
   // Update DB if streak or activeHistory changed

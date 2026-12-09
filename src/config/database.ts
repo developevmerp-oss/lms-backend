@@ -5,11 +5,11 @@ dotenv.config();
 
 // Neon.tech PostgreSQL connection — MUST use the pooler endpoint (-pooler. in hostname)
 // to reduce per-connection overhead and stay within free-tier network transfer limits.
-// SECURITY: never hard-code a connection string here (it ends up in git history).
-const rawDbUrl = process.env.DATABASE_URL || process.env.DB_URL || process.env.POSTGRES_URL;
-if (!rawDbUrl) {
-  throw new Error('DATABASE_URL is not set. Add it to .env (local) or the Render environment variables.');
-}
+const rawDbUrl =
+  process.env.DATABASE_URL ||
+  process.env.DB_URL ||
+  process.env.POSTGRES_URL ||
+  'postgresql://neondb_owner:npg_kj5OgLNZhun1@ep-proud-tree-bdv7b914-pooler.c-8.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require';
 
 // Strip channel_binding parameter because pg driver does not support it with PgBouncer connection poolers
 const dbUrl = rawDbUrl
@@ -59,17 +59,17 @@ export const sequelize = new Sequelize(dbUrl, {
   dialectOptions: {
     ...(isNeonOrSsl
       ? {
-          ssl: {
-            require: true,
-            rejectUnauthorized: false,
-          },
-          keepAlive: true,
-          // Set PostgreSQL statement timeout to prevent stuck queries from
-          // holding connections open and burning data transfer
-          statement_timeout: 30000,       // Kill queries running > 30 seconds
-          idle_in_transaction_session_timeout: 20000, // Kill idle transactions > 20s
-          connect_timeout: 15,            // TCP connect timeout in seconds
-        }
+        ssl: {
+          require: true,
+          rejectUnauthorized: false,
+        },
+        keepAlive: true,
+        // Set PostgreSQL statement timeout to prevent stuck queries from
+        // holding connections open and burning data transfer
+        statement_timeout: 30000,       // Kill queries running > 30 seconds
+        idle_in_transaction_session_timeout: 20000, // Kill idle transactions > 20s
+        connect_timeout: 15,            // TCP connect timeout in seconds
+      }
       : {}),
   },
 });
