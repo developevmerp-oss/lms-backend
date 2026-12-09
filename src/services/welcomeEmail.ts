@@ -14,7 +14,7 @@ export const esc = (value: string): string =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
 
-export const siteUrl = (): string => (process.env.FRONTEND_URL || 'https://ravishingarthub.com').trim().replace(/\/+$/, '');
+export const siteUrl = (): string => (process.env.FRONTEND_URL || 'https://www.ravishingarthub.com').trim().replace(/\/+$/, '');
 
 /**
  * Absolute URL of the logo shown at the top of every email. Email clients cannot load images that sit behind a
