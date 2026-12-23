@@ -59,6 +59,54 @@ export const runAutoMigrations = async (sequelize: Sequelize) => {
     `CREATE INDEX IF NOT EXISTS "idx_reward_redemptions_status" ON "RewardRedemptions" ("status");`,
     `CREATE INDEX IF NOT EXISTS "idx_reward_redemptions_unread" ON "RewardRedemptions" ("isReadByAdmin");`,
 
+    // --- 1:1 sessions: slot booking, price and terms columns (the new tables are created by sequelize.sync) ---
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "source" VARCHAR(10) NOT NULL DEFAULT 'request';`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "slotId" UUID;`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "isFree" BOOLEAN NOT NULL DEFAULT false;`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "listPricePaise" INTEGER;`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "discountPercent" INTEGER NOT NULL DEFAULT 0;`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "amountPaise" INTEGER NOT NULL DEFAULT 0;`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "paymentStatus" VARCHAR(20) NOT NULL DEFAULT 'none';`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "termsVersion" INTEGER;`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "termsAcceptedAt" TIMESTAMP WITH TIME ZONE;`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "termsAcceptedIp" VARCHAR(64);`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "rulesSnapshot" JSONB;`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "rescheduleCount" INTEGER NOT NULL DEFAULT 0;`,
+
+    // --- 1:1 payments: session payment fields + which product a payment transaction is for ---
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "payUntil" TIMESTAMP WITH TIME ZONE;`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "paymentOrderId" VARCHAR(255);`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "paymentId" VARCHAR(255);`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "paidAt" TIMESTAMP WITH TIME ZONE;`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "refundDuePaise" INTEGER NOT NULL DEFAULT 0;`,
+    `ALTER TABLE "PaymentTransactions" ADD COLUMN IF NOT EXISTS "itemType" VARCHAR(20);`,
+    `ALTER TABLE "PaymentTransactions" ADD COLUMN IF NOT EXISTS "referenceId" UUID;`,
+    `ALTER TABLE "PaymentTransactions" ADD COLUMN IF NOT EXISTS "refundedPaise" INTEGER NOT NULL DEFAULT 0;`,
+
+    // --- 1:1 refunds and rescheduling (the refunds table itself is created by sequelize.sync) ---
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "refundRequestedPaise" INTEGER NOT NULL DEFAULT 0;`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "refundStatus" VARCHAR(12) NOT NULL DEFAULT 'none';`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "proposalExpiresAt" TIMESTAMP WITH TIME ZONE;`,
+
+    // --- 1:1 missed-class evidence (who joined / started, and the review of unclear classes) ---
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "studentJoinedAt" TIMESTAMP WITH TIME ZONE;`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "hostStartedAt" TIMESTAMP WITH TIME ZONE;`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "evaluatedAt" TIMESTAMP WITH TIME ZONE;`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "resolution" VARCHAR(20);`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "reviewReason" VARCHAR(20);`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "studentReport" TEXT;`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "reportedAt" TIMESTAMP WITH TIME ZONE;`,
+
+    // --- 1:1 reminders (the invoices table itself is created by sequelize.sync) ---
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "firstReminderAt" TIMESTAMP WITH TIME ZONE;`,
+    `ALTER TABLE "OneToOneSessions" ADD COLUMN IF NOT EXISTS "lastReminderAt" TIMESTAMP WITH TIME ZONE;`,
+
+    // --- ZOOM columns on live classes (auto-created meetings; join links are long so the link column becomes TEXT) ---
+    `ALTER TABLE "LiveClasses" ALTER COLUMN "meetingUrl" TYPE TEXT;`,
+    `ALTER TABLE "LiveClasses" ADD COLUMN IF NOT EXISTS "zoomMeetingId" VARCHAR(255);`,
+    `ALTER TABLE "LiveClasses" ADD COLUMN IF NOT EXISTS "zoomStartUrl" TEXT;`,
+    `ALTER TABLE "LiveClasses" ADD COLUMN IF NOT EXISTS "zoomPasscode" VARCHAR(255);`,
+
     // --- USERS TABLE SOFT DELETE & PASSWORD RESET ---
     `ALTER TABLE "Users" ADD COLUMN IF NOT EXISTS "deletedAt" TIMESTAMP WITH TIME ZONE;`,
     `ALTER TABLE "Users" ADD COLUMN IF NOT EXISTS "resetPasswordOtp" VARCHAR(10);`,
@@ -197,6 +245,12 @@ export const runAutoMigrations = async (sequelize: Sequelize) => {
       "createdAt" TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
       "updatedAt" TIMESTAMP WITH TIME ZONE DEFAULT NOW()
     );`,
+
+    // --- ZOOM columns on webinars (auto-created meetings). Join links are long, so the link column becomes TEXT ---
+    `ALTER TABLE "WebinarEvents" ALTER COLUMN "zoomJoinUrl" TYPE TEXT;`,
+    `ALTER TABLE "WebinarEvents" ADD COLUMN IF NOT EXISTS "zoomMeetingId" VARCHAR(255);`,
+    `ALTER TABLE "WebinarEvents" ADD COLUMN IF NOT EXISTS "zoomStartUrl" TEXT;`,
+    `ALTER TABLE "WebinarEvents" ADD COLUMN IF NOT EXISTS "zoomPasscode" VARCHAR(255);`,
 
     // --- WEBINAR REGISTRATIONS TABLE ---
     `CREATE TABLE IF NOT EXISTS "WebinarRegistrations" (

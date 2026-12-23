@@ -8,6 +8,9 @@ export interface LiveClassAttributes {
   scheduledAt: Date;
   durationMinutes: number;
   meetingUrl?: string;
+  zoomMeetingId?: string | null;
+  zoomStartUrl?: string | null;
+  zoomPasscode?: string | null;
   recordingUrl?: string;
   targetLevel: string; // 'All' | 'L0' | 'L1' | 'L2' | 'L3'
   status: 'upcoming' | 'live' | 'completed' | 'cancelled';
@@ -19,7 +22,7 @@ export interface LiveClassAttributes {
 export interface LiveClassCreationAttributes
   extends Optional<
     LiveClassAttributes,
-    'id' | 'description' | 'durationMinutes' | 'meetingUrl' | 'recordingUrl' | 'targetLevel' | 'status' | 'instructor'
+    'id' | 'description' | 'durationMinutes' | 'meetingUrl' | 'zoomMeetingId' | 'zoomStartUrl' | 'zoomPasscode' | 'recordingUrl' | 'targetLevel' | 'status' | 'instructor'
   > {}
 
 class LiveClass extends Model<LiveClassAttributes, LiveClassCreationAttributes> implements LiveClassAttributes {
@@ -29,6 +32,9 @@ class LiveClass extends Model<LiveClassAttributes, LiveClassCreationAttributes> 
   public scheduledAt!: Date;
   public durationMinutes!: number;
   public meetingUrl?: string;
+  public zoomMeetingId?: string | null;
+  public zoomStartUrl?: string | null;
+  public zoomPasscode?: string | null;
   public recordingUrl?: string;
   public targetLevel!: string;
   public status!: 'upcoming' | 'live' | 'completed' | 'cancelled';
@@ -63,6 +69,18 @@ LiveClass.init(
       defaultValue: 60,
     },
     meetingUrl: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+    },
+    zoomMeetingId: {
+      type: DataTypes.STRING,
+      allowNull: true,
+    },
+    zoomStartUrl: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+    },
+    zoomPasscode: {
       type: DataTypes.STRING,
       allowNull: true,
     },

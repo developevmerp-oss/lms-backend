@@ -2,6 +2,7 @@ import { Op } from 'sequelize';
 import WebinarRegistration from '../models/webinarRegistration';
 import WebinarEvent from '../models/webinarEvent';
 import { sendWebinarRegistrationEmail } from './webinarEmail';
+import type { WebinarAccount } from './studentAccount.service';
 
 export const DEFAULT_WEBINAR_TITLE = 'Resin Mastery Masterclass — Live with Vrajangna Patel';
 export const DEFAULT_WHATSAPP_URL = (process.env.DEFAULT_WHATSAPP_COMMUNITY_URL || '').trim();
@@ -77,16 +78,16 @@ export async function reserveWebinarSeat(input: SeatInput) {
 }
 
 /** Sends the single webinar registration email (confirmation + join link + login button). Never throws. */
-export function sendSeatEmails(seat: { registration: WebinarRegistration; activeEvent: any }): Promise<boolean> {
-  const { registration, activeEvent } = seat;
+export function sendSeatEmails(seat: { registration: WebinarRegistration; activeEvent: any; account?: WebinarAccount | null }): Promise<boolean> {
+  const { registration, activeEvent, account } = seat;
   return sendWebinarRegistrationEmail({
     name: registration.name,
     email: registration.email,
     webinarTitle: activeEvent?.title || DEFAULT_WEBINAR_TITLE,
     scheduledAt: activeEvent?.scheduledAt || null,
     durationMinutes: activeEvent?.durationMinutes || 90,
-    zoomJoinUrl: activeEvent?.zoomJoinUrl || null,
     whatsappGroupUrl: activeEvent?.whatsappGroupUrl || DEFAULT_WHATSAPP_URL,
     prepVideoUrl: activeEvent?.prepVideoUrl || null,
+    account: account || null,
   });
 }

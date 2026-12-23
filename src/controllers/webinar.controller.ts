@@ -3,10 +3,12 @@ import WebinarRegistration from '../models/webinarRegistration';
 import WebinarEvent from '../models/webinarEvent';
 import User from '../models/user';
 import { Op } from 'sequelize';
+import { AuthRequest } from '../middleware/auth.middleware';
+import * as zoom from '../services/zoom.service';
 import { sendWhatsAppNotification } from '../services/whatsAppOutbound.service';
 import { resolveConfiguredWhatsAppTemplate } from '../services/whatsAppChat.service';
 import { dispatchWorkflowEvent } from '../services/workflowEngine.service';
-import { AuthRequest } from '../middleware/auth.middleware';
+import { ensureStudentAccount } from '../services/studentAccount.service';
 import { reserveWebinarSeat, sendSeatEmails, DEFAULT_WHATSAPP_URL, DEFAULT_WEBINAR_TITLE } from '../services/webinarSeat.service';
 
 // Helper to format relative time
@@ -164,7 +166,8 @@ export const getNextUpcomingWebinar = async (_req: Request, res: Response): Prom
         description: event.description,
         scheduledAt: event.scheduledAt,
         durationMinutes: event.durationMinutes,
-        zoomJoinUrl: event.zoomJoinUrl || 'Emailed directly upon registration',
+        // The real Zoom link is never exposed publicly: registered students join with the Join button in their dashboard
+        zoomJoinUrl: 'Join from your student dashboard after registering',
         whatsappGroupUrl: event.whatsappGroupUrl || DEFAULT_WHATSAPP_URL || null,
         prepVideoUrl: event.prepVideoUrl,
         totalSeats: event.totalSeats,
@@ -229,12 +232,16 @@ export const registerLead = async (req: Request, res: Response): Promise<void> =
     });
 
     const whatsappUrl = activeEvent?.whatsappGroupUrl || DEFAULT_WHATSAPP_URL;
-    const zoomUrl = activeEvent?.zoomJoinUrl || 'Emailed directly to your registered address';
+    const zoomUrl = 'Log in to your student dashboard and press the Join button on the Webinar page';
     const cleanPhone = (registration.phone || phone || '').trim();
 
-    // One email: successfully registered + webinar join link + login button.
+    // People who register on the public form usually have no login yet: create the student account with a random
+    // temporary password and put it in the email. An existing account is never touched.
+    const account = await ensureStudentAccount({ name: registration.name, email: registration.email, phone: cleanPhone, city });
+
+    // One email: successfully registered + login details + login button + preparation video (the Zoom link is never emailed).
     // Fire-and-forget so a slow or failing mail service never delays or breaks the registration.
-    sendSeatEmails({ registration, activeEvent }).catch(() => {});
+    sendSeatEmails({ registration, activeEvent , account }).catch(() => {});
 
     const waResult = sendWebinarWhatsAppConfirmation({
       leadId: registration.id,
@@ -280,9 +287,40 @@ export const registerLead = async (req: Request, res: Response): Promise<void> =
   }
 };
 
-// Get All Webinar Events (with per-user registration status when authenticated)
+// Zoom details that only the admin may see (the host link lets whoever holds it START the meeting)
+const ZOOM_PRIVATE_FIELDS = ['zoomStartUrl', 'zoomMeetingId', 'zoomPasscode'];
+
+/**
+ * Creates the Zoom meeting for a webinar and saves the links on it.
+ * Never throws: returns a plain-language error (or null on success) so the webinar is saved either way and the
+ * admin can still paste a link by hand.
+ */
+async function attachZoomMeeting(event: WebinarEvent): Promise<string | null> {
+  if (!zoom.isZoomConfigured()) {
+    return 'Zoom is not connected yet. Add your Zoom keys in Admin → Zoom Setup, or paste a meeting link by hand.';
+  }
+  if (new Date(event.scheduledAt).getTime() <= Date.now()) {
+    return 'The webinar date is in the past, so Zoom could not create the meeting. Pick a future date and save again.';
+  }
+  try {
+    const m = await zoom.createZoomMeeting({
+      topic: event.title,
+      agenda: event.description,
+      startTime: new Date(event.scheduledAt),
+      durationMinutes: event.durationMinutes,
+    });
+    await event.update({ zoomJoinUrl: m.joinUrl, zoomMeetingId: m.meetingId, zoomStartUrl: m.startUrl, zoomPasscode: m.passcode } as any);
+    return null;
+  } catch (err) {
+    console.error('[zoom] create meeting failed:', (err as Error).message);
+    return `Zoom could not create the meeting: ${(err as Error).message}`;
+  }
+}
+
+// Admin & students: Get All Webinar Events (students never receive the Zoom host start link)
 export const getAllWebinarEvents = async (req: AuthRequest, res: Response): Promise<void> => {
   try {
+    const isAdmin = req.user?.role === 'admin';
     const events = await WebinarEvent.findAll({
       order: [['scheduledAt', 'DESC']],
       include: [
@@ -316,35 +354,18 @@ export const getAllWebinarEvents = async (req: AuthRequest, res: Response): Prom
       });
     }
 
-    const nowMs = Date.now();
-    const expiredWebinarIds: string[] = [];
-
     const data = events.map((e: any) => {
-      const startMs = new Date(e.scheduledAt).getTime();
-      const durationMs = (Number(e.durationMinutes) || 90) * 60 * 1000;
-      const isExpired =
-        (e.status === 'upcoming' || e.status === 'live') &&
-        !isNaN(startMs) &&
-        nowMs > startMs + durationMs;
-
-      if (isExpired) {
-        expiredWebinarIds.push(e.id);
-      }
-
-      return {
+      const row: any = {
         ...e.toJSON(),
-        status: isExpired ? 'completed' : e.status,
         attendeesCount: e.registrations ? e.registrations.length : 0,
+        // Lets the student page show "Register" or the Join button
         isRegistered: registeredEventIds.has(String(e.id)),
       };
+      // Students may see the join link, meeting ID and passcode (the join link already contains them, and Zoom can
+      // still ask for the passcode). The HOST start link is admin-only: whoever holds it can start the meeting.
+      if (!isAdmin) delete row.zoomStartUrl;
+      return row;
     });
-
-    if (expiredWebinarIds.length > 0) {
-      await WebinarEvent.update(
-        { status: 'completed' },
-        { where: { id: { [Op.in]: expiredWebinarIds } } }
-      );
-    }
 
     res.status(200).json({ success: true, data });
   } catch (error: any) {
@@ -439,7 +460,8 @@ export const registerForWebinarEvent = async (req: AuthRequest, res: Response): 
       } as any);
     }
 
-    sendSeatEmails({ registration, activeEvent: event }).catch(() => {});
+    // They are logged in, so they already have an account: the email tells them to use their own password
+    sendSeatEmails({ registration, activeEvent: event, account: { created: false } }).catch(() => {});
 
     const studentWaResult = sendWebinarWhatsAppConfirmation({
       userId,
@@ -487,6 +509,7 @@ export const createWebinarEvent = async (req: Request, res: Response): Promise<v
       totalSeats,
       status,
       isActive,
+      createZoomMeeting: wantZoom,
     } = req.body;
 
     if (!scheduledAt) {
@@ -513,7 +536,20 @@ export const createWebinarEvent = async (req: Request, res: Response): Promise<v
       isActive: isActive !== undefined ? isActive : true,
     });
 
-    res.status(201).json({ success: true, message: 'Webinar event created successfully', data: event });
+    // Optional: let the system create the Zoom meeting (the webinar is saved even if Zoom fails)
+    const zoomError = wantZoom ? await attachZoomMeeting(event) : null;
+
+    res.status(201).json({
+      success: true,
+      message: zoomError
+        ? `Webinar saved, but ${zoomError}`
+        : wantZoom
+          ? 'Webinar created with a new Zoom meeting.'
+          : 'Webinar event created successfully',
+      zoomCreated: Boolean(wantZoom && !zoomError),
+      zoomError,
+      data: event,
+    });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -544,13 +580,54 @@ export const updateWebinarEvent = async (req: Request, res: Response): Promise<v
       return;
     }
 
-    const updateData: any = { ...req.body };
+    const { createZoomMeeting: wantZoom, ...rest } = req.body;
+    const updateData: any = { ...rest };
+    // The private Zoom details are only ever set by the Zoom integration, never from the request body
+    ZOOM_PRIVATE_FIELDS.forEach((k) => delete updateData[k]);
     if (updateData.scheduledAt) {
       updateData.scheduledAt = parseWebinarDate(updateData.scheduledAt);
     }
 
+    const before = {
+      title: event.title,
+      description: event.description,
+      at: new Date(event.scheduledAt).getTime(),
+      mins: event.durationMinutes,
+    };
     await event.update(updateData);
-    res.status(200).json({ success: true, message: 'Webinar event updated successfully', data: event });
+
+    let zoomError: string | null = null;
+    if (wantZoom && !event.zoomMeetingId) {
+      // Admin asked for a Zoom meeting and there is none yet
+      zoomError = await attachZoomMeeting(event);
+    } else if (event.zoomMeetingId) {
+      // Keep the existing Zoom meeting in step with the webinar (title, description, date, duration)
+      const changed =
+        before.title !== event.title ||
+        before.description !== event.description ||
+        before.at !== new Date(event.scheduledAt).getTime() ||
+        before.mins !== event.durationMinutes;
+      if (changed && new Date(event.scheduledAt).getTime() > Date.now() && zoom.isZoomConfigured()) {
+        try {
+          await zoom.updateZoomMeeting(event.zoomMeetingId, {
+            topic: event.title,
+            agenda: event.description,
+            startTime: new Date(event.scheduledAt),
+            durationMinutes: event.durationMinutes,
+          });
+        } catch (err) {
+          console.error('[zoom] update meeting failed:', (err as Error).message);
+          zoomError = `The Zoom meeting could not be updated: ${(err as Error).message}`;
+        }
+      }
+    }
+
+    res.status(200).json({
+      success: true,
+      message: zoomError ? `Webinar updated, but ${zoomError}` : 'Webinar event updated successfully',
+      zoomError,
+      data: event,
+    });
   } catch (error: any) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -560,6 +637,13 @@ export const updateWebinarEvent = async (req: Request, res: Response): Promise<v
 export const deleteWebinarEvent = async (req: Request, res: Response): Promise<void> => {
   try {
     const id = req.params.id as string;
+    const event = await WebinarEvent.findByPk(id);
+    // Cancel the Zoom meeting too, so no orphan meetings are left behind (best effort)
+    if (event?.zoomMeetingId && zoom.isZoomConfigured()) {
+      await zoom
+        .deleteZoomMeeting(event.zoomMeetingId)
+        .catch((err) => console.error('[zoom] delete meeting failed:', err.message));
+    }
     await WebinarEvent.destroy({ where: { id } });
     res.status(200).json({ success: true, message: 'Webinar event removed successfully' });
   } catch (error: any) {

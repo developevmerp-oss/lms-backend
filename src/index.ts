@@ -140,6 +140,9 @@ app.get('/api/health', async (req, res) => {
 app.use('/api', routes);
 
 import { runAutoMigrations } from './config/autoMigrate';
+import { verifyZoomSetup } from './services/zoom.service';
+import { loadZoomSettingsFromDb } from './services/integrationSettings.service';
+import { startOneToOneJobs } from './services/oneToOnePayments.service';
 import { seedDefaultCurriculum } from './controllers/course.controller';
 
 const startServer = async () => {
@@ -176,9 +179,27 @@ const startServer = async () => {
     // Seed 30 curriculum courses asynchronously without blocking server readiness
     seedDefaultCurriculum().catch((err) => console.error('Seeding error:', err));
 
+    // Releases 1:1 slot holds that were not paid in time (checks every minute)
+    startOneToOneJobs();
+
+    // Zoom keys the admin saved in the software (Admin -> Zoom Setup), then print whether Zoom works (creates nothing)
+    await loadZoomSettingsFromDb();
+    verifyZoomSetup().catch(() => {});
+
     console.log('✅ Ready to serve requests');
   } catch (error) {
-    console.error('Unable to connect to the database:', error);
+    const dbCode = (error as any)?.original?.code || (error as any)?.parent?.code;
+    if (dbCode === '28P01') {
+      console.error(
+        '❌ Database login FAILED: Neon rejected the username/password in DATABASE_URL (the password was probably reset or is old).\n' +
+          '   Fix: Neon console → your project → Connect → copy the NEW connection string → paste it as DATABASE_URL in lms-backend/.env (and in Render → Environment), then restart.\n' +
+          '   Until then nothing that needs the database works (login, students, webinars…).'
+      );
+    } else {
+      console.error('Unable to connect to the database:', (error as Error)?.message || error);
+    }
+    // Still report whether the Zoom env keys work
+    verifyZoomSetup().catch(() => {});
   }
 };
 

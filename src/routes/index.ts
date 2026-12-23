@@ -22,6 +22,8 @@ import metaSocialRoutes from './metaSocial.routes';
 import adsReportingRoutes from './adsReporting.routes';
 import workflowRoutes from './workflow.routes';
 import usageCostRoutes from './usageCost.routes';
+import integrationSettingsRoutes from './integrationSettings.routes';
+import oneToOneRoutes from './oneToOne.routes';
 
 const router = Router();
 
@@ -48,5 +50,7 @@ router.use('/meta-social', metaSocialRoutes);
 router.use('/ads', adsReportingRoutes);
 router.use('/admin/workflows', workflowRoutes);
 router.use('/admin/usage', usageCostRoutes);
+router.use('/admin/integration-settings', integrationSettingsRoutes);
+router.use('/one-to-one', oneToOneRoutes);
 
 export default router;

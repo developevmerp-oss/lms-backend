@@ -183,6 +183,10 @@ export const login = async (req: Request, res: Response): Promise<any> => {
     });
   } catch (error: any) {
     console.error('Login error:', error);
+    // Database connection problems must not leak internals (database user / host) to the public login page
+    if (/^Sequelize(Connection|HostNotFound|AccessDenied|HostNotReachable)/.test(error?.name || '')) {
+      return res.status(503).json({ message: 'The service is temporarily unavailable. Please try again in a few minutes.' });
+    }
     return res.status(500).json({ message: error?.message || 'Internal server error' });
   }
 };

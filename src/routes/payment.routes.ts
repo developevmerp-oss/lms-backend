@@ -12,6 +12,7 @@ import {
   checkAndSendInstallmentReminders,
   sendManualInstallmentReminder,
 } from '../controllers/payment.controller';
+import { razorpayWebhook } from '../controllers/razorpayWebhook.controller';
 import { authenticate, requireAdmin } from '../middleware/auth.middleware';
 
 const router = Router();
@@ -22,6 +23,8 @@ router.post('/create-order', createPaymentOrder);
 router.post('/record-failure', recordPaymentFailure);
 router.post('/verify', verifyPayment);
 router.get('/my-installments', authenticate, getMyInstallmentPlans);
+// Razorpay -> us (signed with RAZORPAY_WEBHOOK_SECRET, no login)
+router.post('/webhook/razorpay', razorpayWebhook);
 
 // Admin-only management & history endpoints
 router.post('/config', authenticate, requireAdmin, updateRazorpayConfig);

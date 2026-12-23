@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { Op } from 'sequelize';
 import db from '../models';
 import { AuthRequest } from '../middleware/auth.middleware';
+import * as zoom from '../services/zoom.service';
 
 const { LiveClass, ClassAttendance, User, Notification, LevelTier } = db;
 
@@ -44,6 +45,33 @@ const isStudentMatchingTiers = (student: any, targetLevels: string[], dbTiers: a
 
   return false;
 };
+
+/**
+ * Creates the Zoom meeting for a live class and saves the join link, host link and passcode on it.
+ * Never throws: returns a plain-language error (or null on success) so the class is saved either way and the admin
+ * can still paste a link by hand.
+ */
+async function attachZoomToClass(cls: any): Promise<string | null> {
+  if (!zoom.isZoomConfigured()) {
+    return 'Zoom is not connected yet. Add your Zoom keys in Admin → Zoom Setup, or paste a meeting link by hand.';
+  }
+  if (new Date(cls.scheduledAt).getTime() <= Date.now()) {
+    return 'The class date is in the past, so Zoom could not create the meeting. Pick a future date and save again.';
+  }
+  try {
+    const m = await zoom.createZoomMeeting({
+      topic: cls.title,
+      agenda: cls.description,
+      startTime: new Date(cls.scheduledAt),
+      durationMinutes: cls.durationMinutes || 60,
+    });
+    await cls.update({ meetingUrl: m.joinUrl, zoomMeetingId: m.meetingId, zoomStartUrl: m.startUrl, zoomPasscode: m.passcode });
+    return null;
+  } catch (err) {
+    console.error('[zoom] create class meeting failed:', (err as Error).message);
+    return `Zoom could not create the meeting: ${(err as Error).message}`;
+  }
+}
 
 const DEFAULT_SAMPLE_CLASSES = [
   {
@@ -141,6 +169,11 @@ export const getAllClasses = async (req: AuthRequest, res: Response): Promise<an
         scheduledAt: cls.scheduledAt,
         durationMinutes: cls.durationMinutes,
         meetingUrl: cls.meetingUrl,
+        // Meeting ID + passcode are shown to students under the Join button (the free Zoom plan can ask for it).
+        // The HOST start link is admin-only: whoever holds it can start the meeting.
+        zoomMeetingId: cls.zoomMeetingId || null,
+        zoomPasscode: cls.zoomPasscode || null,
+        zoomStartUrl: req.user?.role === 'admin' ? cls.zoomStartUrl || null : undefined,
         recordingUrl: cls.recordingUrl,
         targetLevel: cls.targetLevel,
         status: isExpired ? 'completed' : cls.status,
@@ -177,7 +210,7 @@ export const getAllClasses = async (req: AuthRequest, res: Response): Promise<an
 // ── CREATE LIVE CLASS (ADMIN) ──
 export const createClass = async (req: AuthRequest, res: Response): Promise<any> => {
   try {
-    const { title, description, scheduledAt, durationMinutes, meetingUrl, recordingUrl, targetLevel, status, instructor, sendNotification } = req.body;
+    const { title, description, scheduledAt, durationMinutes, meetingUrl, recordingUrl, targetLevel, status, instructor, sendNotification, createZoomMeeting: wantZoom } = req.body;
 
     if (!title || !scheduledAt) {
       return res.status(400).json({ message: 'Class title and scheduled date/time are required' });
@@ -202,6 +235,9 @@ export const createClass = async (req: AuthRequest, res: Response): Promise<any>
       status: status || 'upcoming',
       instructor: instructor || 'Vrajangna Patel',
     });
+
+    // Optional: let the system create the Zoom meeting (the class is saved even if Zoom fails)
+    const zoomError = wantZoom ? await attachZoomToClass(newClass) : null;
 
     // ── DISPATCH NOTIFICATIONS TO TARGET LEVEL STUDENTS ──
     if (sendNotification !== false) {
@@ -248,7 +284,17 @@ export const createClass = async (req: AuthRequest, res: Response): Promise<any>
       }
     }
 
-    return res.status(201).json({ success: true, message: 'Live class scheduled successfully', data: newClass });
+    return res.status(201).json({
+      success: true,
+      message: zoomError
+        ? `Live class scheduled, but ${zoomError}`
+        : wantZoom
+          ? 'Live class scheduled with a new Zoom meeting'
+          : 'Live class scheduled successfully',
+      zoomCreated: Boolean(wantZoom && !zoomError),
+      zoomError,
+      data: newClass,
+    });
   } catch (error: any) {
     console.error('Error creating class:', error);
     return res.status(500).json({ message: 'Failed to create class', error: error?.message });
@@ -259,7 +305,7 @@ export const createClass = async (req: AuthRequest, res: Response): Promise<any>
 export const updateClass = async (req: AuthRequest, res: Response): Promise<any> => {
   try {
     const { classId } = req.params;
-    const { title, description, scheduledAt, durationMinutes, meetingUrl, recordingUrl, targetLevel, status, instructor, sendNotification } = req.body;
+    const { title, description, scheduledAt, durationMinutes, meetingUrl, recordingUrl, targetLevel, status, instructor, sendNotification, createZoomMeeting: wantZoom } = req.body;
 
     const liveClass = await LiveClass.findByPk(classId);
     if (!liveClass) return res.status(404).json({ message: 'Live class not found' });
@@ -276,6 +322,13 @@ export const updateClass = async (req: AuthRequest, res: Response): Promise<any>
       return res.status(400).json({ message: 'Completed live classes cannot be edited.' });
     }
 
+    const before = {
+      title: liveClass.title,
+      description: liveClass.description,
+      at: new Date(liveClass.scheduledAt).getTime(),
+      mins: liveClass.durationMinutes,
+    };
+
     await liveClass.update({
       title: title !== undefined ? title.trim() : liveClass.title,
       description: description !== undefined ? description : liveClass.description,
@@ -287,6 +340,32 @@ export const updateClass = async (req: AuthRequest, res: Response): Promise<any>
       status: status !== undefined ? status : liveClass.status,
       instructor: instructor !== undefined ? instructor : liveClass.instructor,
     });
+
+    let zoomError: string | null = null;
+    if (wantZoom && !liveClass.zoomMeetingId) {
+      // Admin asked for a Zoom meeting and there is none yet
+      zoomError = await attachZoomToClass(liveClass);
+    } else if (liveClass.zoomMeetingId) {
+      // Keep the existing Zoom meeting in step with the class (title, description, date, duration)
+      const changed =
+        before.title !== liveClass.title ||
+        before.description !== liveClass.description ||
+        before.at !== new Date(liveClass.scheduledAt).getTime() ||
+        before.mins !== liveClass.durationMinutes;
+      if (changed && new Date(liveClass.scheduledAt).getTime() > Date.now() && zoom.isZoomConfigured()) {
+        try {
+          await zoom.updateZoomMeeting(liveClass.zoomMeetingId, {
+            topic: liveClass.title,
+            agenda: liveClass.description,
+            startTime: new Date(liveClass.scheduledAt),
+            durationMinutes: liveClass.durationMinutes || 60,
+          });
+        } catch (err) {
+          console.error('[zoom] update class meeting failed:', (err as Error).message);
+          zoomError = `The Zoom meeting could not be updated: ${(err as Error).message}`;
+        }
+      }
+    }
 
     if (sendNotification) {
       try {
@@ -332,7 +411,12 @@ export const updateClass = async (req: AuthRequest, res: Response): Promise<any>
       }
     }
 
-    return res.status(200).json({ success: true, message: 'Class updated successfully', data: liveClass });
+    return res.status(200).json({
+      success: true,
+      message: zoomError ? `Class updated, but ${zoomError}` : 'Class updated successfully',
+      zoomError,
+      data: liveClass,
+    });
   } catch (error: any) {
     console.error('Error updating class:', error);
     return res.status(500).json({ message: 'Failed to update class', error: error?.message });
@@ -358,6 +442,13 @@ export const deleteClass = async (req: AuthRequest, res: Response): Promise<any>
         await liveClass.update({ status: 'completed' });
       }
       return res.status(400).json({ message: 'Completed live classes cannot be edited.' });
+    }
+
+    // Cancel the Zoom meeting too, so no orphan meetings are left behind (best effort)
+    if (liveClass.zoomMeetingId && zoom.isZoomConfigured()) {
+      await zoom
+        .deleteZoomMeeting(liveClass.zoomMeetingId)
+        .catch((err) => console.error('[zoom] delete class meeting failed:', err.message));
     }
 
     // Do NOT delete ClassAttendance rows! Mark class as deleted so history is preserved.
@@ -427,6 +518,7 @@ export const joinClassAndMarkAttendance = async (req: AuthRequest, res: Response
       success: true,
       message: 'Attendance recorded successfully (+100 XP Awarded!)',
       meetingUrl: liveClass.meetingUrl || 'https://zoom.us',
+      zoomPasscode: liveClass.zoomPasscode || null,
       joinedAt: attendance.joinedAt,
     });
   } catch (error: any) {

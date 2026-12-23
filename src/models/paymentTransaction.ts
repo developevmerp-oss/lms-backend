@@ -19,6 +19,9 @@ export interface PaymentTransactionAttributes {
   failureReason?: string | null;
   paymentMethod?: string | null;
   paidAt?: Date | null;
+  itemType?: string | null; // 'ONE_TO_ONE' for 1:1 sessions; empty for course / level payments
+  referenceId?: string | null; // the 1:1 session id
+  refundedPaise?: number;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -139,6 +142,19 @@ PaymentTransaction.init(
     paidAt: {
       type: DataTypes.DATE,
       allowNull: true,
+    },
+    itemType: {
+      type: DataTypes.STRING(20),
+      allowNull: true,
+    },
+    referenceId: {
+      type: DataTypes.UUID,
+      allowNull: true,
+    },
+    refundedPaise: {
+      type: DataTypes.INTEGER,
+      allowNull: false,
+      defaultValue: 0,
     },
   },
   {
