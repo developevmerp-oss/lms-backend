@@ -15,10 +15,14 @@ export type WebinarEmailInput = {
   webinarTitle: string;
   scheduledAt?: Date | string | null;
   durationMinutes?: number | null;
-  zoomJoinUrl?: string | null;
   whatsappGroupUrl?: string | null;
   prepVideoUrl?: string | null;
   logoUrl?: string;
+  /**
+   * Login details. tempPassword is set only when a NEW student account was just created for this person;
+   * otherwise they already have an account and the email tells them to use their own password.
+   */
+  account?: { created: true; tempPassword: string } | { created: false } | null;
 };
 
 type Built = { subject: string; html: string; text: string };
@@ -52,7 +56,7 @@ function formatWhen(d: Date | null): { date: string; time: string } {
   return { date, time: `${time} IST` };
 }
 
-function googleCalendarUrl(title: string, start: Date | null, minutes: number, joinUrl: string): string | null {
+function googleCalendarUrl(title: string, start: Date | null, minutes: number, dashboardUrl: string): string | null {
   if (!start) return null;
   const fmt = (d: Date) => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
   const end = new Date(start.getTime() + minutes * 60 * 1000);
@@ -60,8 +64,9 @@ function googleCalendarUrl(title: string, start: Date | null, minutes: number, j
     action: 'TEMPLATE',
     text: title,
     dates: `${fmt(start)}/${fmt(end)}`,
-    details: `Live webinar by Ravishing Art Hub.${joinUrl ? ` Join link: ${joinUrl}` : ''}`,
-    location: joinUrl || 'Zoom (live)',
+    // The Zoom link is NOT put in the invite: students join with the Join button in their student dashboard
+    details: `Live webinar by Ravishing Art Hub. Log in and press the Join button on the Webinar page: ${dashboardUrl}`,
+    location: 'Live on Zoom (Join button in your student dashboard)',
   });
   return `https://calendar.google.com/calendar/render?${params.toString()}`;
 }
@@ -108,49 +113,58 @@ export function buildWebinarRegistrationEmail(input: WebinarEmailInput): Built {
   const start = parseDate(input.scheduledAt);
   const when = formatWhen(start);
 
-  const zoom = isUrl(input.zoomJoinUrl) ? input.zoomJoinUrl!.trim() : '';
   const whatsapp = isUrl(input.whatsappGroupUrl) ? input.whatsappGroupUrl!.trim() : '';
   const prep = isUrl(input.prepVideoUrl) ? input.prepVideoUrl!.trim() : '';
-  const calendar = googleCalendarUrl(input.webinarTitle, start, minutes, zoom);
+  const calendar = googleCalendarUrl(input.webinarTitle, start, minutes, loginUrl);
 
-  const subject = `Successfully registered, ${firstName}! Your webinar join link is inside 🎨`;
+  const subject = `Successfully registered, ${firstName}! 🎨 Your Ravishing Art webinar seat is confirmed`;
 
-  /* --- the "how to join" card: this is the part students must understand --- */
+  /* --- how to join: the Zoom link is never emailed. Students log in and press the Join button. --- */
   const whenLine = start ? `on <strong style="color:#942008;">${esc(when.date)} at ${esc(when.time)}</strong>` : 'when the webinar starts';
-  const joinCard = zoom
+  const account = input.account || { created: false as const };
+  const credentialsBlock = account.created
     ? `
+                  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:0 0 18px;background-color:#fff7f2;border:1px solid #f0c9b4;border-radius:12px;">
+                    <tr>
+                      <td style="padding:14px 18px;${FONT}text-align:left;">
+                        <div style="font-size:11px;line-height:16px;letter-spacing:1.6px;font-weight:700;color:#942008;text-transform:uppercase;margin-bottom:8px;">Your login details</div>
+                        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+                          <tr>
+                            <td width="42%" valign="top" style="padding:5px 8px 5px 0;font-size:13px;line-height:20px;color:#78716c;">User ID (your email)</td>
+                            <td valign="top" style="padding:5px 0;font-size:14.5px;line-height:20px;font-weight:700;color:#1c1917;word-break:break-all;">${esc(input.email)}</td>
+                          </tr>
+                          <tr>
+                            <td valign="top" style="padding:5px 8px 5px 0;font-size:13px;line-height:20px;color:#78716c;">Temporary password</td>
+                            <td valign="top" style="padding:5px 0;"><span style="display:inline-block;padding:4px 10px;border-radius:6px;background-color:#ffffff;border:1px solid #f0c9b4;font-family:'Courier New',Courier,monospace;font-size:16px;line-height:20px;font-weight:700;letter-spacing:1.5px;color:#942008;">${esc(account.tempPassword)}</span></td>
+                          </tr>
+                        </table>
+                        <div style="margin-top:8px;font-size:12.5px;line-height:19px;color:#78716c;">Please change this password from your profile after you log in.</div>
+                      </td>
+                    </tr>
+                  </table>`
+    : `
+                  <div style="margin:0 0 18px;padding:12px 16px;border-radius:12px;background-color:#f6f3ef;font-size:13.5px;line-height:21px;color:#57534e;text-align:left;">
+                    <strong style="color:#1c1917;">Log in with your own password.</strong> Your User ID is <strong style="color:#1c1917;">${esc(input.email)}</strong>. Forgot the password? Use &ldquo;Forgot password?&rdquo; on the login page.
+                  </div>`;
+
+  const joinCard = `
         <tr>
           <td style="padding:22px 36px 4px;">
             <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#ffffff;border:2px solid #c4431d;border-radius:16px;">
               <tr>
                 <td align="center" style="padding:22px 22px 24px;${FONT}">
-                  <div style="font-size:11.5px;line-height:16px;letter-spacing:2px;font-weight:700;color:#942008;text-transform:uppercase;">Your webinar join link</div>
+                  <div style="font-size:11.5px;line-height:16px;letter-spacing:2px;font-weight:700;color:#942008;text-transform:uppercase;">How to join the live webinar</div>
                   <div style="font-size:15px;line-height:24px;color:#44403c;margin:10px 0 18px;">
-                    <strong style="color:#1c1917;">Keep this email &mdash; it is your joining pass.</strong><br>
-                    ${whenLine}, click the button below to join the live webinar on Zoom. No password or sign-up needed.
+                    ${whenLine}, log in to your student dashboard, open <strong style="color:#1c1917;">Webinar</strong> and press the <strong style="color:#1c1917;">Join</strong> button.
+                    The meeting password is shown right under the button.
                   </div>
-                  ${ctaButton(zoom, 'Join the live webinar &rarr;')}
-                  <div style="margin-top:14px;font-size:12.5px;line-height:19px;color:#78716c;">
-                    Button not working? Copy this link into your browser:<br>
-                    <a href="${esc(zoom)}" target="_blank" style="color:#c4431d;text-decoration:underline;word-break:break-all;">${esc(zoom)}</a>
-                  </div>
+                  ${credentialsBlock}
+                  ${ctaButton(loginUrl, 'Log in to your dashboard &rarr;')}
                   ${
                     calendar
                       ? `<div style="margin-top:16px;"><a href="${esc(calendar)}" target="_blank" style="display:inline-block;padding:10px 20px;font-size:13.5px;line-height:18px;font-weight:700;color:#942008;text-decoration:none;border:1px solid #f0c9b4;border-radius:10px;background-color:#fff7f2;">📅 Add to Google Calendar</a></div>`
                       : ''
                   }
-                </td>
-              </tr>
-            </table>
-          </td>
-        </tr>`
-    : `
-        <tr>
-          <td style="padding:22px 36px 4px;">
-            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#fff8e1;border:1px solid #f3dd9b;border-radius:12px;">
-              <tr>
-                <td style="padding:16px 18px;${FONT}font-size:14px;line-height:22px;color:#57534e;">
-                  🔗 <strong style="color:#1c1917;">Your Zoom join link is being finalised.</strong> We will email it to you before the session starts &mdash; keep an eye on this inbox.
                 </td>
               </tr>
             </table>
@@ -174,12 +188,20 @@ export function buildWebinarRegistrationEmail(input: WebinarEmailInput): Built {
         </tr>`
     : '';
 
-  const prepLine = prep
+  // The preparation video the admin uploaded for this webinar
+  const prepCard = prep
     ? `
         <tr>
-          <td style="padding:14px 36px 0;${FONT}font-size:14px;line-height:22px;color:#57534e;">
-            🎬 <strong style="color:#1c1917;">Watch before you join:</strong>
-            <a href="${esc(prep)}" target="_blank" style="color:#c4431d;text-decoration:underline;">webinar preparation video</a>
+          <td style="padding:16px 36px 0;">
+            <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#fff8f1;border:1px solid #f0c9b4;border-radius:14px;">
+              <tr>
+                <td style="padding:18px 20px;${FONT}">
+                  <div style="font-size:15px;line-height:22px;font-weight:700;color:#942008;">🎬 Watch this before the webinar</div>
+                  <div style="font-size:13.5px;line-height:21px;color:#57534e;margin-top:4px;">A short preparation video from your mentor so you get the most out of the live session.</div>
+                  <a href="${esc(prep)}" target="_blank" style="display:inline-block;margin-top:12px;padding:11px 22px;font-size:14px;line-height:18px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:9px;background-color:#c4431d;">&#9654;&nbsp; Watch the video</a>
+                </td>
+              </tr>
+            </table>
           </td>
         </tr>`
     : '';
@@ -194,7 +216,7 @@ export function buildWebinarRegistrationEmail(input: WebinarEmailInput): Built {
 </head>
 <body style="margin:0;padding:0;background-color:#faf8f5;-webkit-text-size-adjust:100%;">
 <div style="display:none;max-height:0;overflow:hidden;opacity:0;color:#faf8f5;font-size:1px;line-height:1px;">${esc(
-    `You are registered, ${firstName}. Your webinar join link is inside this email — keep it to join the live session.`
+    `You are registered, ${firstName}. Log in to your student dashboard on webinar day and press Join.`
   )}</div>
 
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#faf8f5;">
@@ -255,19 +277,8 @@ export function buildWebinarRegistrationEmail(input: WebinarEmailInput): Built {
           </td>
         </tr>
 ${joinCard}
+${prepCard}
 ${whatsappCard}
-${prepLine}
-
-        <!-- Login -->
-        <tr>
-          <td align="center" style="padding:30px 36px 0;${FONT}">
-            <div style="border-top:1px solid #f0e4d6;padding-top:26px;">
-              <div style="font-size:17px;line-height:24px;font-weight:700;color:#1c1917;">Your student dashboard</div>
-              <p style="margin:6px 0 16px;font-size:14px;line-height:22px;color:#57534e;">Log in to Ravishing Art Hub to explore courses, live classes and rewards.</p>
-              ${ctaButton(loginUrl, 'Log in to your dashboard &rarr;', 'outline')}
-            </div>
-          </td>
-        </tr>
 
         <!-- Before you join -->
         <tr>
@@ -275,7 +286,7 @@ ${prepLine}
             <div style="font-size:19px;line-height:26px;font-weight:700;color:#1c1917;margin-bottom:12px;">Before you join</div>
             <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
 ${steps([
-  ['Save this email.', 'Your join link is in it &mdash; search &ldquo;Ravishing Art&rdquo; in your inbox on webinar day.'],
+  ['Log in on webinar day.', 'Open <strong>Webinar</strong> in your student dashboard and press the <strong>Join</strong> button. The meeting password is shown under it.'],
   ['Join 5 minutes early', 'so you can test your audio and settle in.'],
   ['Be there live.', 'Keep a notebook handy &mdash; Q&amp;A is only for people who attend live.'],
 ])}
@@ -312,14 +323,14 @@ ${steps([
     `Time: ${when.time}`,
     `Duration: about ${minutes} minutes (live on Zoom)`,
     '',
-    zoom
-      ? `YOUR WEBINAR JOIN LINK (keep this email - use this link to join at the webinar time):\n${zoom}`
-      : 'Your Zoom join link is being finalised - we will email it to you before the session starts.',
+    account.created
+      ? `YOUR LOGIN DETAILS\nUser ID (your email): ${input.email}\nTemporary password: ${account.tempPassword}\n(Please change this password from your profile after you log in.)`
+      : `Log in with your own password. Your User ID is ${input.email}. Forgot it? Use "Forgot password?" on the login page.`,
+    `HOW TO JOIN: on webinar day, log in to your student dashboard, open Webinar and press the Join button (the meeting password is shown under it).`,
+    `Log in: ${loginUrl}`,
     calendar ? `Add to calendar: ${calendar}` : '',
-    whatsapp ? `VIP WhatsApp group: ${whatsapp}` : '',
     prep ? `Preparation video: ${prep}` : '',
-    '',
-    `Log in to your student dashboard: ${loginUrl}`,
+    whatsapp ? `VIP WhatsApp group: ${whatsapp}` : '',
     '',
     'Join 5 minutes early, keep a notebook handy, and be there live for the Q&A.',
     '',
@@ -332,7 +343,7 @@ ${steps([
 }
 
 /**
- * Sends the webinar registration email (confirmation + join link + login button).
+ * Sends the webinar registration email (confirmation + login button + preparation video).
  * Never throws — a failed email must never break webinar registration.
  */
 export async function sendWebinarRegistrationEmail(input: WebinarEmailInput): Promise<boolean> {

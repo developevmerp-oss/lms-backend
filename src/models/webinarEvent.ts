@@ -8,6 +8,9 @@ export interface WebinarEventAttributes {
   scheduledAt: Date;
   durationMinutes: number;
   zoomJoinUrl?: string;
+  zoomMeetingId?: string;
+  zoomStartUrl?: string;
+  zoomPasscode?: string;
   whatsappGroupUrl?: string;
   prepVideoUrl?: string;
   totalSeats: number;
@@ -20,7 +23,7 @@ export interface WebinarEventAttributes {
 export interface WebinarEventCreationAttributes
   extends Optional<
     WebinarEventAttributes,
-    'id' | 'description' | 'durationMinutes' | 'zoomJoinUrl' | 'whatsappGroupUrl' | 'prepVideoUrl' | 'totalSeats' | 'status' | 'isActive'
+    'id' | 'description' | 'durationMinutes' | 'zoomJoinUrl' | 'zoomMeetingId' | 'zoomStartUrl' | 'zoomPasscode' | 'whatsappGroupUrl' | 'prepVideoUrl' | 'totalSeats' | 'status' | 'isActive'
   > {}
 
 interface WebinarEvent extends WebinarEventAttributes {}
@@ -54,6 +57,20 @@ WebinarEvent.init(
       defaultValue: 90,
     },
     zoomJoinUrl: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+    },
+    // Filled automatically when the admin lets the system create the Zoom meeting
+    zoomMeetingId: {
+      type: DataTypes.STRING,
+      allowNull: true,
+    },
+    // Host (start) link - ADMIN ONLY, never send to students
+    zoomStartUrl: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+    },
+    zoomPasscode: {
       type: DataTypes.STRING,
       allowNull: true,
     },

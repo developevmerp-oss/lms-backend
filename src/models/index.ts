@@ -28,6 +28,12 @@ import LevelOffer from './levelOffer';
 import PaymentTransaction from './paymentTransaction';
 import StudentInstallmentPlan from './studentInstallmentPlan';
 import MarketingTrackingSetting from './marketingTrackingSetting';
+import IntegrationSetting from './integrationSetting';
+import OneToOneSession from './oneToOneSession';
+import OneToOneSlot from './oneToOneSlot';
+import OneToOneRefund from './oneToOneRefund';
+import OneToOneInvoice from './oneToOneInvoice';
+import { OneToOneSetting } from './oneToOneAvailability';
 import CrmLead from './crmLead';
 import CrmActivity from './crmActivity';
 import CrmFollowUp from './crmFollowUp';
@@ -81,6 +87,12 @@ db.LevelOffer = LevelOffer;
 db.PaymentTransaction = PaymentTransaction;
 db.StudentInstallmentPlan = StudentInstallmentPlan;
 db.MarketingTrackingSetting = MarketingTrackingSetting;
+db.IntegrationSetting = IntegrationSetting;
+db.OneToOneSession = OneToOneSession;
+db.OneToOneSlot = OneToOneSlot;
+db.OneToOneRefund = OneToOneRefund;
+db.OneToOneInvoice = OneToOneInvoice;
+db.OneToOneSetting = OneToOneSetting;
 db.CrmLead = CrmLead;
 db.CrmActivity = CrmActivity;
 db.CrmFollowUp = CrmFollowUp;
@@ -146,6 +158,8 @@ ClassAttendance.belongsTo(LiveClass, { foreignKey: 'classId', as: 'class' });
 
 User.hasMany(ClassAttendance, { foreignKey: 'userId', as: 'classAttendances' });
 ClassAttendance.belongsTo(User, { foreignKey: 'userId', as: 'user' });
+
+OneToOneSession.belongsTo(User, { foreignKey: 'studentId', as: 'student', constraints: false });
 
 // CRM Associations
 CrmLead.hasMany(CrmActivity, { foreignKey: 'leadId', as: 'activities' });
